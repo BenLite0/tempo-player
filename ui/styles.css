@@ -336,3 +336,11 @@ body.guest #btn-play, body.guest #seek { opacity: .35; pointer-events: none; }
 .wz-error { color: var(--danger); font-size: 12.5px; margin-top: 8px; min-height: 1em; }
 .wz-ok { color: var(--spotify); }
 .wz-list { color: var(--muted); font-size: 13px; line-height: 1.6; padding-left: 18px; margin: 0 0 4px; }
+
+/* ---------- collapsible sidebar sections ---------- */
+.nav-title[data-toggle] { cursor: pointer; border-radius: 6px; padding-top: 4px; padding-bottom: 4px; margin-bottom: 2px; }
+.nav-title[data-toggle]:hover { color: var(--muted); background: var(--panel); }
+.nav-title .chev { display: inline-grid; place-items: center; width: 12px; margin: 0 4px 0 -4px; transition: transform .15s; transform: rotate(90deg); }
+.nav-title .chev svg { width: 12px; height: 12px; }
+.nav-section.collapsed .chev { transform: rotate(0deg); }
+.nav-section.collapsed { margin-bottom: 8px; }

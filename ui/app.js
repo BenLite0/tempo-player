@@ -33,6 +33,7 @@ const I = {
   minus: '<svg viewBox="0 0 24 24"><path d="M5 11.25h14v1.5H5z"/></svg>',
   edit: '<svg viewBox="0 0 24 24"><path d="m15.6 3.6 4.8 4.8L9 19.8H4.2V15L15.6 3.6Zm0 2.1L5.7 15.6v2.7h2.7l9.9-9.9-2.7-2.7Z"/></svg>',
   users: '<svg viewBox="0 0 24 24"><path d="M9 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Zm0 1.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM2.5 19c0-3.3 2.9-5.5 6.5-5.5s6.5 2.2 6.5 5.5V20H14v-1c0-2.3-2.1-4-5-4s-5 1.7-5 4v1H2.5v-1Z"/></svg>',
+  chev: '<svg viewBox="0 0 24 24"><path d="m8.6 5.4 6.6 6.6-6.6 6.6-1.1-1.1 5.5-5.5-5.5-5.5z"/></svg>',
   copy: '<svg viewBox="0 0 24 24"><path d="M8 3h11v13h-2V5H8V3ZM5 7h10v14H5V7Zm1.5 1.5v11h7v-11h-7Z"/></svg>'
 };
 
@@ -101,38 +102,53 @@ function navItem({ view, icon, label, count, sub }) {
 
 function renderNav() {
   const sp = state.sp, sc = state.sc;
-  $('#nav').innerHTML = `
-    <div class="nav-section">
-      <div class="nav-title"><span><i class="dot" style="background:var(--accent)"></i>Mixes</span><button class="nav-add" data-action="mix-new" title="New mix">+</button></div>
-      ${state.mixes.length
-        ? state.mixes.map((m) => navItem({ view: { type: 'mix', id: m.id, name: m.name }, icon: I.mix, label: m.name, count: m.count })).join('')
-        : `<button class="nav-item connect" data-action="mix-new">New mix</button>`}
-    </div>
-    <div class="nav-section">
-      <div class="nav-title"><span><i class="dot" style="background:var(--local)"></i>Your music</span></div>
-      ${navItem({ view: { type: 'local' }, icon: I.disc, label: 'All tracks', count: state.local.length })}
-      ${navItem({ view: { type: 'local-lossless' }, icon: I.wave, label: 'Lossless', count: state.local.filter((t) => t.lossless).length })}
-      <button class="nav-item" data-action="import">${I.upload}<span>Import files…</span></button>
-    </div>
-    <div class="nav-section">
-      <div class="nav-title"><span><i class="dot" style="background:var(--spotify)"></i>Spotify</span>${sp.connected ? `<span class="who">${esc(sp.name || '')}</span>` : ''}</div>
-      ${sp.connected
-        ? navItem({ view: { type: 'sp-liked' }, icon: I.heart, label: 'Liked Songs' }) +
-          sp.playlists.map((p) => navItem({ view: { type: 'sp-pl', id: p.id, name: p.name, artwork: p.artwork }, label: p.name, count: p.count, sub: true })).join('')
-        : `<button class="nav-item connect" data-action="sp-connect">Connect Spotify</button>`}
-    </div>
-    <div class="nav-section">
-      <div class="nav-title"><span><i class="dot" style="background:var(--soundcloud)"></i>SoundCloud</span>${sc.connected ? `<span class="who">${esc(sc.name || '')}</span>` : ''}</div>
-      ${sc.connected
-        ? navItem({ view: { type: 'sc-likes' }, icon: I.heart, label: 'Likes' }) +
-          navItem({ view: { type: 'sc-mine' }, icon: I.upload, label: 'My uploads' }) +
-          sc.playlists.map((p) => navItem({ view: { type: 'sc-pl', id: p.id, name: p.name, artwork: p.artwork }, label: p.name, count: p.count, sub: true })).join('')
-        : `<button class="nav-item connect" data-action="sc-connect">Connect SoundCloud</button>`}
+  const collapsed = new Set(state.settings?.navCollapsed || []);
+  // A collapsed section still shows the page you're on, so you never lose your place.
+  const section = (key, title, color, extra, items) => {
+    const shut = collapsed.has(key);
+    const shown = shut ? items.filter((h) => h.includes('nav-item sub active') || h.includes('nav-item active')) : items;
+    return `<div class="nav-section${shut ? ' collapsed' : ''}">
+      <div class="nav-title" data-toggle="${key}" title="${shut ? 'Show' : 'Hide'} ${esc(title)}"><span><i class="chev">${I.chev}</i><i class="dot" style="background:${color}"></i>${esc(title)}</span>${extra}</div>
+      ${shown.join('')}
     </div>`;
+  };
+  const mixItems = state.mixes.length
+    ? state.mixes.map((m) => navItem({ view: { type: 'mix', id: m.id, name: m.name }, icon: I.mix, label: m.name, count: m.count }))
+    : [`<button class="nav-item connect" data-action="mix-new">New mix</button>`];
+  const localItems = [
+    navItem({ view: { type: 'local' }, icon: I.disc, label: 'All tracks', count: state.local.length }),
+    navItem({ view: { type: 'local-lossless' }, icon: I.wave, label: 'Lossless', count: state.local.filter((t) => t.lossless).length }),
+    `<button class="nav-item" data-action="import">${I.upload}<span>Import files…</span></button>`
+  ];
+  const spItems = sp.connected
+    ? [navItem({ view: { type: 'sp-liked' }, icon: I.heart, label: 'Liked Songs' }),
+       ...sp.playlists.map((p) => navItem({ view: { type: 'sp-pl', id: p.id, name: p.name, artwork: p.artwork }, label: p.name, count: p.count, sub: true }))]
+    : [`<button class="nav-item connect" data-action="sp-connect">Connect Spotify</button>`];
+  const scItems = sc.connected
+    ? [navItem({ view: { type: 'sc-likes' }, icon: I.heart, label: 'Likes' }),
+       navItem({ view: { type: 'sc-mine' }, icon: I.upload, label: 'My uploads' }),
+       ...sc.playlists.map((p) => navItem({ view: { type: 'sc-pl', id: p.id, name: p.name, artwork: p.artwork }, label: p.name, count: p.count, sub: true }))]
+    : [`<button class="nav-item connect" data-action="sc-connect">Connect SoundCloud</button>`];
+  const who = (x) => (x.connected ? `<span class="who">${esc(x.name || '')}</span>` : '');
+  $('#nav').innerHTML =
+    section('mixes', 'Mixes', 'var(--accent)', `<button class="nav-add" data-action="mix-new" title="New mix">+</button>`, mixItems) +
+    section('local', 'Your music', 'var(--local)', '', localItems) +
+    section('spotify', 'Spotify', 'var(--spotify)', who(sp), spItems) +
+    section('soundcloud', 'SoundCloud', 'var(--soundcloud)', who(sc), scItems);
   $('.settings-link').classList.toggle('active', state.view.type === 'settings');
 }
 
+const toggleSection = guard(async (key) => {
+  const set = new Set(state.settings.navCollapsed || []);
+  set.has(key) ? set.delete(key) : set.add(key);
+  state.settings.navCollapsed = [...set];
+  renderNav();
+  await api.settings.set({ navCollapsed: [...set] });
+});
+
 document.addEventListener('click', (e) => {
+  const tog = e.target.closest('[data-toggle]');
+  if (tog && !e.target.closest('[data-action]')) return toggleSection(tog.dataset.toggle);
   const nav = e.target.closest('[data-view]');
   if (nav && (nav.closest('.sidebar'))) {
     const v = nav.dataset.view === 'settings' ? { type: 'settings' } : JSON.parse(nav.dataset.view);
@@ -873,7 +889,10 @@ function modal(html, setup) {
       }
     };
     document.addEventListener('keydown', onKey, true);
-    back.onmousedown = (e) => e.target === back && done(null);
+    // (A handler that returns false cancels the click, so don't return the comparison.)
+    back.onmousedown = (e) => {
+      if (e.target === back) done(null);
+    };
     card.querySelector('[data-cancel]')?.addEventListener('click', () => done(null));
     setup(card, done);
   });
@@ -1362,7 +1381,7 @@ function setupSpotify() {
 
   return modal('', (card, done) => {
     card.classList.add('wide');
-    let i = state.settings.spotifyClientId && !state.sp.connected ? 3 : 0;
+    let i = SPOTIFY_ID.test(state.settings.spotifyClientId || '') && !state.sp.connected ? 3 : 0;
     if (state.sp.connected) i = 3;
     let busy = false;
     const draw = () => {

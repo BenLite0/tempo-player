@@ -26,6 +26,8 @@ pub struct Settings {
     /// "app": Spotify plays in the Spotify app (or another Connect device), lossless capable.
     /// "tempo": Spotify plays inside Tempo through the Web Playback SDK (no Spotify app needed).
     pub spotify_playback: String,
+    /// Sidebar sections the user has collapsed ("mixes", "local", "spotify", "soundcloud").
+    pub nav_collapsed: Vec<String>,
 }
 
 impl Default for Settings {
@@ -45,6 +47,7 @@ impl Default for Settings {
             relay_url: String::new(),
             group_allow_suggestions: true,
             spotify_playback: "app".into(),
+            nav_collapsed: vec![],
         }
     }
 }
