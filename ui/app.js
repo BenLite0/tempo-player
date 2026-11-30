@@ -11,7 +11,9 @@ const fmt = (sec) => {
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
 };
-const cssUrl = (u) => (u ? `url("${String(u).replace(/"/g, '%22')}")` : 'none');
+// Single quotes: this goes inside style="..." attributes, where a double quote would end the attribute.
+const cssUrl = (u) =>
+  u ? `url('${String(u).replace(/["'\\\s<>()]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'))}')` : 'none';
 
 const I = {
   play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
@@ -484,7 +486,7 @@ function renderSettings() {
   const s = state.settings;
   const plat = s.platform;
   const bpText = plat === 'windows'
-    ? 'Uses WASAPI exclusive mode: Tempo takes the output device and the Windows mixer is bypassed. Other apps are silent while Tempo plays.'
+    ? 'For lossless files (FLAC, ALAC, WAV), Tempo uses WASAPI exclusive mode: it takes the output device and bypasses the Windows mixer, so other apps are silent while one plays. SoundCloud, MP3 and other compressed audio always play normally alongside other apps, and Tempo hands the device back a few seconds after a lossless track ends.'
     : plat === 'macos'
       ? 'Switches your output device to each track’s sample rate so CoreAudio never resamples.'
       : 'Opens the device at each track’s native rate. Choose a “hw:” device under Output for a direct, mixer-free path.';

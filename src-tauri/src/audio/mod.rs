@@ -168,12 +168,34 @@ struct EngineThread {
     session: Option<Session>,
     /// Kept open between tracks when the next track has the same rate and bit depth.
     idle_out: Option<(Output, u32, Option<u32>)>,
+    /// When `idle_out` was parked; an exclusive device is let go soon after so other apps can play.
+    idle_since: Option<Instant>,
     last_emit: Instant,
 }
 
+/// Exclusive ("bit-perfect") output only makes sense for lossless audio. Lossy streams (SoundCloud,
+/// MP3, AAC) play in shared mode so other apps (a browser, a call) keep their sound.
+fn wants_exclusive(bit_perfect: bool, codec: &str) -> bool {
+    let c = codec.to_ascii_lowercase();
+    bit_perfect && (c == "flac" || c == "alac" || c.starts_with("pcm") || c == "wavpack")
+}
+
+/// How long an idle exclusive device is kept before Windows gets it back.
+const EXCLUSIVE_IDLE_RELEASE: Duration = Duration::from_secs(4);
+
 impl EngineThread {
     fn new(app: AppHandle, status: Arc<Mutex<Status>>, device: Option<String>, bit_perfect: bool, volume: f32) -> Self {
-        Self { app, status, device, bit_perfect, volume, session: None, idle_out: None, last_emit: Instant::now() }
+        Self {
+            app,
+            status,
+            device,
+            bit_perfect,
+            volume,
+            session: None,
+            idle_out: None,
+            idle_since: None,
+            last_emit: Instant::now(),
+        }
     }
 
     fn run(mut self, rx: mpsc::Receiver<Cmd>) {
@@ -189,6 +211,13 @@ impl EngineThread {
                 self.handle(cmd);
             }
             self.pump();
+            if self.session.is_none()
+                && self.idle_out.as_ref().is_some_and(|(o, _, _)| o.is_exclusive())
+                && self.idle_since.is_some_and(|t| t.elapsed() > EXCLUSIVE_IDLE_RELEASE)
+            {
+                self.idle_out = None; // give the device back to Windows
+                self.idle_since = None;
+            }
             if self.last_emit.elapsed() >= Duration::from_millis(200) {
                 self.publish(false);
             }
@@ -298,9 +327,11 @@ impl EngineThread {
             let (r, b) = (prev.dec.rate, prev.dec.info.bits);
             self.idle_out = Some((prev.out, r, b));
         }
+        let exclusive = wants_exclusive(self.bit_perfect, &dec.info.codec);
         let reuse = match &self.idle_out {
             Some((o, r, b)) => {
-                *r == dec.rate
+                o.is_exclusive() == exclusive
+                    && *r == dec.rate
                     && (!o.is_exclusive() || *b == dec.info.bits)
                     && !o.shared.failed.load(Ordering::Relaxed)
                     && o.channels >= dec.channels.min(2)
@@ -311,7 +342,7 @@ impl EngineThread {
             self.idle_out.take().unwrap().0
         } else {
             self.idle_out = None; // release exclusive devices before reopening
-            output::open(self.device.as_deref(), dec.rate, dec.channels, dec.info.bits, self.bit_perfect, self.volume)?
+            output::open(self.device.as_deref(), dec.rate, dec.channels, dec.info.bits, exclusive, self.volume)?
         };
         out.shared.volume.store(self.volume.to_bits(), Ordering::Relaxed);
         out.shared.paused.store(paused, Ordering::Relaxed);
@@ -348,6 +379,7 @@ impl EngineThread {
             if keep_device {
                 let (r, b) = (s.dec.rate, s.dec.info.bits);
                 self.idle_out = Some((s.out, r, b));
+                self.idle_since = Some(Instant::now());
             }
         }
         if !keep_device {
@@ -446,5 +478,21 @@ impl EngineThread {
         drop(st);
         self.last_emit = Instant::now();
         let _ = self.app.emit("player://status", snapshot);
+    }
+}
+
+#[cfg(test)]
+mod exclusive_tests {
+    use super::wants_exclusive;
+
+    #[test]
+    fn only_lossless_takes_the_device() {
+        for c in ["flac", "alac", "pcm_s16le", "pcm_s24le", "pcm_f32le", "FLAC"] {
+            assert!(wants_exclusive(true, c), "{c}");
+        }
+        for c in ["aac", "mp3", "vorbis", "opus", ""] {
+            assert!(!wants_exclusive(true, c), "{c}");
+        }
+        assert!(!wants_exclusive(false, "flac"));
     }
 }
