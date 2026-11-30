@@ -1,4 +1,4 @@
-//! Portable mode: when a file named `portable` sits next to the executable, Tempo keeps everything
+//! Portable mode (Windows): when a file named `portable` sits next to the executable, Tempo keeps everything
 //! in a `TempoData` folder beside it instead of in the user profile:
 //!
 //! ```text
@@ -27,6 +27,11 @@ pub fn root() -> Option<&'static Path> {
 }
 
 fn detect() -> Option<PathBuf> {
+    // Windows only: logins are protected with DPAPI there. macOS apps live in signed bundles and
+    // Linux has AppImage for running without installing.
+    if !cfg!(windows) {
+        return None;
+    }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     if !dir.join(MARKER).is_file() {

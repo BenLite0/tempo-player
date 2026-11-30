@@ -298,6 +298,7 @@ input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
 .g-radio { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; margin: 10px 0 6px; cursor: pointer; }
 .g-radio input { accent-color: var(--accent); margin-top: 2px; }
 .g-radio small { display: block; color: var(--faint); font-size: 12px; margin-top: 2px; }
+.g-radio.disabled { cursor: default; opacity: 0.6; }
 .g-wide { width: 100%; justify-content: center; margin-top: 14px; }
 .g-status { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); margin: 6px 0 14px; }
 .g-status i { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }

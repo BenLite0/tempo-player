@@ -35,6 +35,7 @@ pub fn settings_get(state: State<'_, AppState>) -> Value {
         "soundcloud": redirect_uri(soundcloud::CALLBACK),
     });
     v["platform"] = json!(std::env::consts::OS);
+    v["portable"] = json!(crate::portable::root().is_some());
     v
 }
 

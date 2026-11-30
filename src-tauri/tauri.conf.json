@@ -25,10 +25,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "nsis",
-      "msi"
-    ],
+    "targets": "all",
     "category": "Music",
     "shortDescription": "Spotify, SoundCloud and local lossless in one player, with group listening",
     "icon": [
@@ -42,6 +39,15 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser"
+      }
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "11.0"
+    },
+    "linux": {
+      "deb": {
+        "section": "sound"
       }
     }
   },

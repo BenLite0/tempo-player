@@ -615,8 +615,8 @@ function renderSettings() {
         ? `<span class="status-pill ok">Connected as ${esc(state.sp.name || '')}</span><button class="btn" data-set="sp-logout">Disconnect</button>`
         : `<button class="btn spotify" data-set="sp-login">Connect Spotify</button>${state.sp.error ? `<span class="status-pill">${esc(state.sp.error)}</span>` : ''}`}</div>
       <div class="g-label" style="margin-top:20px">Spotify playback</div>
-      <label class="g-radio"><input type="radio" name="sp-playback" value="app" ${s.spotifyPlayback !== 'tempo' ? 'checked' : ''}/> <span>Use the Spotify app<small>Lossless, up to 24-bit FLAC. Keep the Spotify app open with Settings → Audio quality → Lossless. Any Spotify Connect device works too.</small></span></label>
-      <label class="g-radio"><input type="radio" name="sp-playback" value="tempo" ${s.spotifyPlayback === 'tempo' ? 'checked' : ''}/> <span>Play inside Tempo<small>No Spotify app needed. Spotify's web quality (not lossless). Premium required.</small></span></label>
+      <label class="g-radio"><input type="radio" name="sp-playback" value="app" ${s.spotifyPlayback === 'tempo' && inAppSupported() ? '' : 'checked'}/> <span>Use the Spotify app<small>Lossless, up to 24-bit FLAC. Keep the Spotify app open with Settings → Audio quality → Lossless. Any Spotify Connect device works too.</small></span></label>
+      <label class="g-radio${inAppSupported() ? '' : ' disabled'}"><input type="radio" name="sp-playback" value="tempo" ${s.spotifyPlayback === 'tempo' && inAppSupported() ? 'checked' : ''} ${inAppSupported() ? '' : 'disabled'}/> <span>Play inside Tempo<small>${inAppNote(plat)}</small></span></label>
       ${inAppStatusLine()}
     </div>
 
@@ -1693,9 +1693,14 @@ function scOfficialSettings(s) {
 `;
 }
 
+function loginStoreName() {
+  if (state.settings.portable) return 'an encrypted file in its portable folder';
+  return { windows: 'Windows Credential Manager', macos: 'your macOS Keychain', linux: 'your system keyring' }[state.settings.platform] || 'your system’s password store';
+}
+
 function scWebSettings(s) {
   return `
-      <p>Sign in on SoundCloud's own page (email and password is the most reliable; Google, Apple and Facebook sometimes refuse to sign in inside app windows; if so, use “Paste a sign-in token” below). Tempo keeps the login in Windows Credential Manager and renews it quietly when it expires. Streams are AAC (160 kbps when your account gets it). Copy-protected label releases are marked and only play on soundcloud.com.</p>
+      <p>Sign in on SoundCloud's own page (email and password is the most reliable; Google, Apple and Facebook sometimes refuse to sign in inside app windows; if so, use “Paste a sign-in token” below). Tempo keeps the login in ${loginStoreName()} and renews it quietly when it expires. Streams are AAC (160 kbps when your account gets it). Copy-protected label releases are marked and only play on soundcloud.com.</p>
       <div class="status-line">${state.sc.connected
         ? `<span class="status-pill ok">Signed in as ${esc(state.sc.name || '')}</span><button class="btn" data-set="sc-logout">Sign out</button>`
         : `<button class="btn soundcloud" data-set="sc-login">Sign in with SoundCloud</button>${state.sc.error ? `<span class="status-pill">${esc(state.sc.error)}</span>` : ''}`}</div>
@@ -1754,8 +1759,17 @@ async function useScInvite({ relay, key }) {
 }
 
 // ---------------------------------------------------------------- Spotify: setup guide & playback mode
+// Spotify's in-browser player needs Widevine copy protection. Windows' WebView2 has it; Linux's
+// WebKitGTK doesn't; macOS's WebKit may or may not, so it's offered there with a warning.
+const inAppSupported = () => state.settings.platform !== 'linux';
+function inAppNote(plat) {
+  if (plat === 'linux') return 'Not available on Linux: its web view can’t play Spotify’s copy-protected audio. Use the Spotify app.';
+  const base = 'No Spotify app needed. Spotify’s web quality (not lossless). Premium required.';
+  return plat === 'macos' ? `${base} Experimental on macOS; if it won’t start, use the Spotify app.` : base;
+}
+
 function inAppStatusLine() {
-  if (state.settings.spotifyPlayback !== 'tempo') return '';
+  if (state.settings.spotifyPlayback !== 'tempo' || !inAppSupported()) return '';
   if (state.sp.connected && !state.sp.canStream) {
     return `<div class="status-line"><span class="status-pill">Reconnect Spotify once to allow in-app playback</span><button class="btn spotify" data-set="sp-reconnect">Reconnect Spotify</button></div>`;
   }
@@ -1926,7 +1940,7 @@ document.addEventListener('keydown', (e) => {
   state.mixes = await api.mixes.list().catch(() => []);
   renderAutoplayButton();
   go({ type: 'local' });
-  player.spotifyMode = state.settings.spotifyPlayback === 'tempo' ? 'tempo' : 'app';
+  player.spotifyMode = state.settings.spotifyPlayback === 'tempo' && inAppSupported() ? 'tempo' : 'app';
   refreshServices().then(() => {
     // Warm up the in-app player so the first Spotify song starts quickly.
     if (player.spotifyMode === 'tempo' && state.sp.connected && state.sp.canStream) inApp.enable(player.volume).catch(() => {});
