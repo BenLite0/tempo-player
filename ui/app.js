@@ -416,7 +416,7 @@ async function renderSearch() {
   const token = ++state.viewToken;
   $('#content').className = 'content';
   $('#view-header').innerHTML = `<div class="vh-art">${I.search}</div><div class="vh-text"><div class="vh-kicker">Search</div><div class="vh-title">“${esc(q)}”</div>
-    <div class="vh-sub">Across your library${state.sp.connected ? ', Spotify' : ''}${state.sc.connected ? ', SoundCloud' : ''}</div></div>`;
+    <div class="vh-sub">Across your library${state.sp.connected ? ', Spotify' : ''}${scAvailable() ? ', SoundCloud' : ''}</div></div>`;
   $('#view-body').innerHTML = '<div class="spinner"></div>';
   state.loader = null;
   state.next = null;
@@ -424,7 +424,7 @@ async function renderSearch() {
   const local = state.local.filter((t) => `${t.title} ${t.artist} ${t.album}`.toLowerCase().includes(ql)).slice(0, 100);
   const [sp, sc] = await Promise.all([
     state.sp.connected ? api.spotify.search(q).then((r) => r.tracks).catch((e) => (toast(e.message, { error: true }), [])) : [],
-    state.sc.connected ? api.soundcloud.search(q).then((r) => r.tracks).catch((e) => (toast(e.message, { error: true }), [])) : []
+    scAvailable() ? api.soundcloud.search(q).then((r) => r.tracks).catch((e) => (toast(e.message, { error: true }), [])) : []
   ]);
   if (token !== state.viewToken) return;
   state.searchResults = { local, spotify: sp, soundcloud: sc };
@@ -1022,14 +1022,14 @@ async function findOn(source, want) {
 async function resolveForMe(t) {
   if (!t) return null;
   if (t.source === 'spotify' && state.sp.connected && t.uri) return t;
-  if (t.source === 'soundcloud' && state.sc.connected && t.urn && t.access !== 'blocked') return t;
+  if (t.source === 'soundcloud' && scAvailable() && t.urn && t.access !== 'blocked') return t;
   const own = state.local.find((l) => l.playable !== false && matchScore(t, l) >= 5);
   if (own) return own;
   if (t.source !== 'spotify' && state.sp.connected) {
     const m = await findOn('spotify', t).catch(() => null);
     if (m) return m;
   }
-  if (t.source !== 'soundcloud' && state.sc.connected) {
+  if (t.source !== 'soundcloud' && scAvailable()) {
     const m = await findOn('soundcloud', t).catch(() => null);
     if (m) return m;
   }
@@ -1137,6 +1137,7 @@ function renderGroup() {
     <div class="g-host">Listening with <b>${esc(host)}</b></div>
     ${tr ? `<div class="g-now"><div class="r-art" style="background-image:${cssUrl(tr.artwork)}"></div><div class="q-text"><div class="q-title">${esc(tr.title)}</div><div class="q-artist">${esc(tr.artist)}</div>${via ? `<div class="g-via">${esc(via)}</div>` : ''}</div></div>` : '<p class="g-note">Nothing playing yet.</p>'}
     ${unavailable}${hostApp}
+    ${group.relaySoundcloud && !state.sc.connected ? `<p class="g-note">SoundCloud songs play through this session, nothing to set up. Search above to find SoundCloud songs to add.</p>` : ''}
     ${upcoming.length ? `<div class="q-label">Up next</div>${upcoming.map((t) => `<div class="q-item"><div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div><div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}</div></div></div>`).join('')}` : ''}
     ${group.hostMeta.allowSuggestions !== false ? `<p class="g-note">Press ${I.queue} on any song to add it to ${esc(host)}'s queue.</p>` : ''}
     ${memberList()}
@@ -1144,6 +1145,17 @@ function renderGroup() {
 }
 
 group.addEventListener('change', renderGroup);
+
+/** SoundCloud is usable if you're signed in, or through the session's relay. */
+const scAvailable = () => state.sc.connected || (group.active && group.relaySoundcloud);
+let relayCtxKey = '';
+group.addEventListener('change', () => {
+  const ctx = group.active && group.relaySoundcloud ? { relay: group.relay, room: group.room, clientId: group.clientId } : null;
+  const key = JSON.stringify(ctx);
+  if (key === relayCtxKey) return;
+  relayCtxKey = key;
+  api.group.setContext(ctx).catch(() => {});
+});
 group.addEventListener('fatal', (e) => toast(e.detail, { error: true, ms: 7000 }));
 group.addEventListener('ended', () => toast(`${group.hostName || 'The host'} ended the session`));
 group.addEventListener('suggest', guard(async (e) => {

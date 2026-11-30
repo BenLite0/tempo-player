@@ -497,5 +497,12 @@ pub fn group_take_link(state: State<'_, AppState>) -> Option<String> {
 }
 #[tauri::command]
 pub async fn group_host_local(state: State<'_, AppState>, port: Option<u16>) -> R<Value> {
-    crate::group::start_local_relay(&state.group, port.unwrap_or(crate::group::LOCAL_RELAY_PORT)).await
+    let s = state.settings();
+    let sc = (!s.soundcloud_client_id.is_empty() && !s.soundcloud_client_secret.is_empty())
+        .then(|| (s.soundcloud_client_id.clone(), s.soundcloud_client_secret.clone()));
+    crate::group::start_local_relay(&state.group, port.unwrap_or(crate::group::LOCAL_RELAY_PORT), sc).await
+}
+#[tauri::command]
+pub fn group_set_context(state: State<'_, AppState>, ctx: Option<crate::group::RelayContext>) {
+    *state.group.sc_relay.lock().unwrap() = ctx.filter(|c| c.relay.starts_with("http"));
 }

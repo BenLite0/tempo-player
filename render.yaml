@@ -11,3 +11,9 @@ services:
     envVars:
       - key: DOWNLOAD_URL
         value: https://github.com/BenLite0/tempo-player/releases/latest
+      # Your SoundCloud app's credentials (optional). Render asks for these when you deploy;
+      # with them, everyone in a session can play and search SoundCloud without keys of their own.
+      - key: SOUNDCLOUD_CLIENT_ID
+        sync: false
+      - key: SOUNDCLOUD_CLIENT_SECRET
+        sync: false

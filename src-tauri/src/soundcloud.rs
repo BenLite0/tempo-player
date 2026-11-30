@@ -134,7 +134,47 @@ fn expire(st: &AppState) {
     }
 }
 
+/// When you haven't signed in to SoundCloud yourself but you're in a listening session whose relay
+/// offers SoundCloud, requests go through the relay (which holds the app credentials).
+fn relay(st: &AppState) -> Option<crate::group::RelayContext> {
+    if st.tokens.get("soundcloud").is_some() {
+        return None;
+    }
+    st.group.sc_relay.lock().unwrap().clone()
+}
+
+async fn relay_get(
+    st: &AppState,
+    r: &crate::group::RelayContext,
+    url_or_path: &str,
+    query: &[(&str, String)],
+) -> Result<Value, String> {
+    let path = url_or_path.strip_prefix(API).unwrap_or(url_or_path);
+    let url = format!("{}/sc{}", r.relay.trim_end_matches('/'), path);
+    let res = st
+        .http
+        .get(&url)
+        .query(query)
+        .header("x-tempo-room", &r.room)
+        .header("x-tempo-client", &r.client_id)
+        .send()
+        .await
+        .map_err(|e| format!("Couldn't reach the session's relay: {e}"))?;
+    let code = res.status().as_u16();
+    let v: Value = res.json().await.unwrap_or(Value::Null);
+    if !(200..300).contains(&code) {
+        return Err(format!(
+            "SoundCloud (through the session): {}",
+            v["error"].as_str().or(v["message"].as_str()).map(String::from).unwrap_or(code.to_string())
+        ));
+    }
+    Ok(v)
+}
+
 async fn get(st: &AppState, url_or_path: &str, query: &[(&str, String)]) -> Result<Value, String> {
+    if let Some(r) = relay(st) {
+        return relay_get(st, &r, url_or_path, query).await;
+    }
     let url = if url_or_path.starts_with("http") { url_or_path.to_string() } else { format!("{API}{url_or_path}") };
     for attempt in 0..2 {
         let res = st
@@ -282,6 +322,14 @@ pub async fn playlists(st: &AppState) -> Result<Value, String> {
 
 /// The artist's original upload (only when downloads are enabled). Returns a signed URL.
 pub async fn original_url(st: &AppState, urn: &str) -> Result<String, String> {
+    if let Some(r) = relay(st) {
+        let v = relay_get(st, &r, &format!("/tracks/{urn}/download"), &[]).await?;
+        return v["redirectUri"]
+            .as_str()
+            .filter(|u| !u.is_empty())
+            .map(String::from)
+            .ok_or_else(|| "The artist's original file isn't available.".to_string());
+    }
     let res = st
         .http_noredirect
         .get(format!("{API}/tracks/{urn}/download"))

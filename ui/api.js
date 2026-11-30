@@ -70,7 +70,8 @@ export const api = {
 
   group: {
     takeLink: () => invoke('group_take_link'),
-    hostLocal: (port) => invoke('group_host_local', { port })
+    hostLocal: (port) => invoke('group_host_local', { port }),
+    setContext: (ctx) => invoke('group_set_context', { ctx })
   },
 
   engine: {

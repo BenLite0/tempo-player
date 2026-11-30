@@ -77,6 +77,7 @@ export class Group extends EventTarget {
     this.playingAs = null;
     this._resolving = false;
     this.allowSuggestions = true;
+    this.relaySoundcloud = false; // the relay can serve SoundCloud to session members
     this._samples = [];
     this.offset = 0; // relay clock - local clock (ms)
     this.rtt = 0;
@@ -260,6 +261,7 @@ export class Group extends EventTarget {
       case 'welcome':
         // a rough clock until the first pong arrives
         if (!this._samples.length && isFinite(m.s)) this.offset = m.s - now();
+        this.relaySoundcloud = !!m.soundcloud;
         this.status = m.hostOnline ? 'live' : 'host-away';
         if (this.role === 'host') {
           this.status = 'live';

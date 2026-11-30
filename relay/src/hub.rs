@@ -130,6 +130,11 @@ impl Hub {
     /// Adds a connection to a room. Returns the connection serial, or an error message (already
     /// formatted as an `error` frame) to send before closing.
     pub fn join(&self, req: JoinRequest, out: Box<dyn Outbox>) -> Result<u64, String> {
+        self.join_with(req, out, false)
+    }
+
+    /// `soundcloud`: whether this relay offers SoundCloud to session members (told in `welcome`).
+    pub fn join_with(&self, req: JoinRequest, out: Box<dyn Outbox>, soundcloud: bool) -> Result<u64, String> {
         let room_code = req.room.to_ascii_uppercase();
         if !valid_room_code(&room_code) {
             return Err(error("bad-room", "That room code isn't valid."));
@@ -183,6 +188,7 @@ impl Hub {
             "room": room_code,
             "s": now_ms(),
             "hostOnline": req.role == Role::Host || room.host_online(),
+            "soundcloud": soundcloud,
         })
         .to_string();
         out.push(welcome);
@@ -302,6 +308,15 @@ impl Hub {
             "hostOnline": r.host_online(),
             "listeners": r.members.len(),
         }))
+    }
+
+    /// Whether `client_id` is connected to `room_code` right now.
+    pub fn is_member(&self, room_code: &str, client_id: &str) -> bool {
+        if client_id.is_empty() {
+            return false;
+        }
+        let rooms = self.rooms.lock().unwrap();
+        rooms.get(&room_code.to_ascii_uppercase()).is_some_and(|r| r.members.iter().any(|m| m.id == client_id))
     }
 
     pub fn room_count(&self) -> usize {
@@ -426,6 +441,9 @@ mod tests {
         hub.message("ROOM42", hc, r#"{"t":"state","seq":7}"#);
         assert_eq!(fresh.last("state").unwrap()["seq"], 7);
         assert_eq!(hub.room_info("ROOM42").unwrap()["listeners"], 2);
+        assert!(hub.is_member("room42", "g"));
+        assert!(!hub.is_member("ROOM42", "stranger"));
+        assert!(!hub.is_member("NOPE99", "g"));
     }
 
     #[test]

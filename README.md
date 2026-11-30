@@ -54,9 +54,12 @@ Premium is required either way: Spotify only allows playback control and in-app 
 
 Tokens are stored in Windows Credential Manager.
 
-## Connecting SoundCloud (later)
+## Connecting SoundCloud
 
-The SoundCloud integration is already built in. It's ready whenever you have keys.
+Only **one** SoundCloud app is needed for you and all your friends. SoundCloud only issues API keys to **Artist Pro** accounts, so you make it once and friends never need keys:
+
+- **For Listen together:** put the keys on your relay (see *Where the session runs* below). Everyone in a session can then play and search SoundCloud without any setup, and the secret never leaves your server.
+- **For browsing your own likes and playlists:** connect SoundCloud in Tempo's Settings with the same keys.
 
 1. SoundCloud only issues API keys to **Artist Pro** accounts. Registration is self-service at <https://developers.soundcloud.com/docs/api/register-app>.
 2. Add the Redirect URI `http://127.0.0.1:43117/soundcloud/callback`.
@@ -73,8 +76,10 @@ Click the people icon in the player bar, then **Start session**, and send the in
 | You're playing | Your friend hears it from |
 |---|---|
 | A Spotify song | Their Spotify, in their Spotify app or inside their Tempo (they need Premium and their own Spotify connection; the guide walks them through it) |
-| A SoundCloud song | Their Tempo, through SoundCloud, if they've connected it; otherwise a Spotify match |
-| One of your local files | Their own copy if their library has the same song; otherwise a Spotify (then SoundCloud) match |
+| A SoundCloud song | Their Tempo, through your relay's SoundCloud (nothing for them to set up) |
+| One of your local files | Their own copy if their library has the same song; otherwise a Spotify, then SoundCloud, match |
+
+Anyone in the session can search Spotify (if they've connected it) and SoundCloud (through the relay) and add songs to the shared queue, and the queue mixes both freely. A friend without Spotify still hears Spotify songs when the same song is on SoundCloud: Tempo matches it there.
 
 **Spotify for your friends.** Each friend connects their own Spotify through the setup guide (it opens from the Listen together panel when they join). That avoids the 5-account limit entirely. Alternatively they can use your Client ID if you add their Spotify email under User Management.
 
@@ -85,11 +90,12 @@ You have two options:
 **A. A relay server (works for friends anywhere).** This repo includes the relay (`relay/`, a few hundred lines of Rust). Deploy it once, free:
 
 1. Go to [Render](https://render.com) → **New → Blueprint**, and pick this repository. `render.yaml` sets everything up.
-2. Copy the service URL (e.g. `https://tempo-relay.onrender.com`) into Tempo → **Settings → Listen together → Relay server**.
+2. When Render asks for `SOUNDCLOUD_CLIENT_ID` and `SOUNDCLOUD_CLIENT_SECRET`, paste your SoundCloud app's keys (or leave them empty for now and add them later under the service's **Environment** tab). The relay only lets people who are currently in a session use them, and only for search and playback.
+3. Copy the service URL (e.g. `https://tempo-relay.onrender.com`) into Tempo → **Settings → Listen together → Relay server**.
 
 The free Render tier sleeps after 15 minutes of inactivity, so the first connection of the day takes about a minute. Any host that runs Docker also works: `docker build -t tempo-relay relay/ && docker run -p 8080:8080 tempo-relay` (put HTTPS in front of it). Invite links look like `https://your-relay/join/K7Q2MX`. That page opens Tempo through a `tempo://` link, or offers the download if your friend doesn't have it yet.
 
-**B. This computer (no server).** Tempo runs the relay itself on port 43118. The link works for people on your Wi-Fi. For friends elsewhere, forward TCP port 43118 on your router to your PC and replace the local IP in the link with your public IP. Windows Firewall asks for permission the first time.
+**B. This computer (no server).** Tempo runs the relay itself on port 43118, and lends guests the SoundCloud keys from your Settings the same way. The link works for people on your Wi-Fi. For friends elsewhere, forward TCP port 43118 on your router to your PC and replace the local IP in the link with your public IP. Windows Firewall asks for permission the first time.
 
 ## Build from source
 

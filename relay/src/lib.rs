@@ -10,6 +10,7 @@
 //! - `GET /api/room/{code}`  – whether a session exists and its host is online
 //! - `GET /ws/{code}?role=host|guest&id=&name=&secret=` – the WebSocket
 pub mod hub;
+pub mod soundcloud;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
@@ -30,12 +31,16 @@ pub struct Config {
     pub public_url: Option<String>,
     /// Where the join page sends people who don't have Tempo yet.
     pub download_url: String,
+    /// SoundCloud app credentials (Client ID, Client Secret). When set, people in a session can
+    /// search and play SoundCloud through the relay without keys of their own.
+    pub soundcloud: Option<(String, String)>,
 }
 
 #[derive(Clone)]
 struct AppState {
     hub: Arc<Hub>,
     cfg: Arc<Config>,
+    soundcloud: bool,
 }
 
 pub fn router(cfg: Config) -> Router {
@@ -48,7 +53,11 @@ pub fn router(cfg: Config) -> Router {
             sweeper.sweep();
         }
     });
-    let state = AppState { hub, cfg: Arc::new(cfg) };
+    let broker = cfg.soundcloud.clone().map(|(id, secret)| Arc::new(soundcloud::Broker::new(id, secret)));
+    let sc = Router::new()
+        .route("/sc/{*path}", get(soundcloud::proxy))
+        .with_state(soundcloud::ScState { hub: hub.clone(), broker: broker.clone() });
+    let state = AppState { hub, cfg: Arc::new(cfg), soundcloud: broker.is_some() };
     Router::new()
         .route("/", get(index))
         .route("/health", get(|| async { "ok" }))
@@ -56,6 +65,7 @@ pub fn router(cfg: Config) -> Router {
         .route("/api/room/{code}", get(room_info))
         .route("/ws/{code}", get(ws_upgrade))
         .with_state(state)
+        .merge(sc)
 }
 
 /// Serves until the listener fails. Used by both the standalone binary and the app.
@@ -78,8 +88,9 @@ async fn index(State(st): State<AppState>) -> Html<String> {
     Html(format!(
         "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Tempo relay</title>\
          <body style=\"{BODY}\"><div style=text-align:center><h2 style=margin:0>Tempo relay</h2>\
-         <p style=color:#ccc5b9>Running · {} active session(s)</p></div>",
-        st.hub.room_count()
+         <p style=color:#ccc5b9>Running · {} active session(s) · SoundCloud {}</p></div>",
+        st.hub.room_count(),
+        if st.soundcloud { "on" } else { "off" }
     ))
 }
 
@@ -153,10 +164,11 @@ async fn ws_upgrade(
         name: get("name"),
         secret: get("secret"),
     };
-    ws.max_message_size(hub::MAX_MESSAGE).on_upgrade(move |socket| session(socket, st.hub, req))
+    let sc = st.soundcloud;
+    ws.max_message_size(hub::MAX_MESSAGE).on_upgrade(move |socket| session(socket, st.hub, req, sc))
 }
 
-async fn session(socket: WebSocket, hub: Arc<Hub>, req: JoinRequest) {
+async fn session(socket: WebSocket, hub: Arc<Hub>, req: JoinRequest, soundcloud: bool) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
@@ -169,7 +181,7 @@ async fn session(socket: WebSocket, hub: Arc<Hub>, req: JoinRequest) {
     });
 
     let room = req.room.clone();
-    let conn = match hub.join(req, Box::new(tx.clone())) {
+    let conn = match hub.join_with(req, Box::new(tx.clone()), soundcloud) {
         Ok(c) => c,
         Err(frame) => {
             let _ = tx.send(frame);

@@ -11,8 +11,19 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub const LOCAL_RELAY_PORT: u16 = 43118;
 
+/// The session this app is in, used to reach the relay's SoundCloud service.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayContext {
+    pub relay: String,
+    pub room: String,
+    pub client_id: String,
+}
+
 #[derive(Default)]
 pub struct GroupState {
+    /// Set while in a session whose relay offers SoundCloud.
+    pub sc_relay: Mutex<Option<RelayContext>>,
     /// An invite link that arrived before the UI was ready to receive it.
     pending: Mutex<Option<String>>,
     /// Port of the in-app relay, once started.
@@ -57,7 +68,11 @@ pub fn lan_ip() -> Option<IpAddr> {
     (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
 }
 
-pub async fn start_local_relay(gs: &GroupState, port: u16) -> Result<serde_json::Value, String> {
+pub async fn start_local_relay(
+    gs: &GroupState,
+    port: u16,
+    soundcloud: Option<(String, String)>,
+) -> Result<serde_json::Value, String> {
     let running = *gs.local_port.lock().unwrap();
     let port = match running {
         Some(p) => p,
@@ -72,6 +87,8 @@ pub async fn start_local_relay(gs: &GroupState, port: u16) -> Result<serde_json:
             let cfg = tempo_relay::Config {
                 public_url: None,
                 download_url: "https://github.com/BenLite0/tempo-player/releases/latest".into(),
+                // Hosting from this computer: lend guests your own SoundCloud app, if you have one.
+                soundcloud,
             };
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = tempo_relay::serve(listener, cfg).await {

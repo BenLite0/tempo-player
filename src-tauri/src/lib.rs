@@ -172,6 +172,7 @@ pub fn run() {
             commands::mix_move,
             commands::group_take_link,
             commands::group_host_local,
+            commands::group_set_context,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tempo");
