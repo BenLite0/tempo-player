@@ -22,7 +22,12 @@ pub struct Keys {
     daily_limit: u32,
     /// key id -> (day number, stream requests that day)
     usage: Mutex<HashMap<String, (u64, u32)>>,
+    /// key id -> (hour number, API requests that hour)
+    hourly: Mutex<HashMap<String, (u64, u32)>>,
 }
+
+/// API requests (search, pages, lookups) per invite per hour.
+pub const HOURLY_REQUESTS: u32 = 900;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyInfo {
@@ -43,6 +48,7 @@ impl Keys {
             revoked: revoked.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
             daily_limit,
             usage: Mutex::new(HashMap::new()),
+            hourly: Mutex::new(HashMap::new()),
         }
     }
 
@@ -86,6 +92,18 @@ impl Keys {
         }
         let name = String::from_utf8(B64.decode(name).ok()?).ok()?;
         Some(KeyInfo { id: id.to_string(), name })
+    }
+
+    /// Counts one API request for this key; false once it's over the hourly limit.
+    pub fn allow_request(&self, id: &str) -> bool {
+        let hour = crate::hub::now_ms() / 3_600_000;
+        let mut m = self.hourly.lock().unwrap();
+        let e = m.entry(id.to_string()).or_insert((hour, 0));
+        if e.0 != hour {
+            *e = (hour, 0);
+        }
+        e.1 += 1;
+        e.1 <= HOURLY_REQUESTS
     }
 
     /// Counts one play for this key; false once it's over the daily limit.

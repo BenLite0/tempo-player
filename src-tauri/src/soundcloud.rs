@@ -372,6 +372,19 @@ pub(crate) fn norm_track(t: &Value) -> Option<Track> {
     })
 }
 
+/// SoundCloud ids end up in API paths, and some arrive from other people (Listen together), so only
+/// well-formed urns are accepted.
+pub(crate) fn check_urn(urn: &str) -> Result<&str, String> {
+    let ok = ["soundcloud:tracks:", "soundcloud:users:", "soundcloud:playlists:", "soundcloud:system-playlists:"]
+        .iter()
+        .any(|p| urn.strip_prefix(p).is_some_and(|rest| !rest.is_empty() && rest.len() <= 80 && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b':' || b == b'-' || b == b'_')));
+    if ok {
+        Ok(urn)
+    } else {
+        Err("Not a valid SoundCloud id".into())
+    }
+}
+
 pub(crate) fn user_urn(u: &Value) -> String {
     match (u["urn"].as_str(), u["id"].as_u64()) {
         (Some(urn), _) => urn.to_string(),
@@ -420,6 +433,7 @@ pub(crate) fn playlist_card(p: &Value) -> Option<Value> {
 
 /// An artist's page: profile, plus their albums and playlists.
 pub async fn artist(st: &AppState, urn: &str) -> Result<Value, String> {
+    check_urn(urn)?;
     if crate::scweb::active(st) {
         return crate::scweb::artist(st, urn).await;
     }
@@ -437,10 +451,21 @@ pub async fn artist(st: &AppState, urn: &str) -> Result<Value, String> {
 
 /// An artist's uploads, newest first.
 pub async fn artist_tracks(st: &AppState, urn: &str, cursor: Option<Value>) -> Result<Page, String> {
+    check_urn(urn)?;
     if crate::scweb::active(st) {
         return crate::scweb::artist_tracks(st, urn, cursor).await;
     }
     paged(st, &format!("/users/{urn}/tracks"), cursor, &[("access", "playable,preview".into())]).await
+}
+
+/// Songs SoundCloud considers similar (used for autoplay when the queue runs out).
+pub async fn related(st: &AppState, urn: &str) -> Result<Vec<Track>, String> {
+    check_urn(urn)?;
+    if crate::scweb::active(st) {
+        return crate::scweb::related(st, urn).await;
+    }
+    let v = get(st, &format!("/tracks/{urn}/related"), &[("limit", "20".into()), ("access", "playable".into())]).await?;
+    Ok(page(v).tracks)
 }
 
 fn page(v: Value) -> Page {
@@ -498,6 +523,9 @@ pub async fn mine(st: &AppState, cursor: Option<Value>) -> Result<Page, String> 
     paged(st, "/me/tracks", cursor, &[]).await
 }
 pub async fn playlist(st: &AppState, urn: &str, cursor: Option<Value>) -> Result<Page, String> {
+    if !urn.chars().all(|c| c.is_ascii_digit()) {
+        check_urn(urn)?;
+    }
     if crate::scweb::active(st) {
         return crate::scweb::playlist(st, urn, cursor).await;
     }
@@ -548,6 +576,7 @@ pub async fn playlists(st: &AppState) -> Result<Value, String> {
 
 /// The artist's original upload (only when downloads are enabled). Returns a signed URL.
 pub async fn original_url(st: &AppState, urn: &str) -> Result<String, String> {
+    check_urn(urn)?;
     if crate::scweb::active(st) {
         return crate::scweb::original_url(st, urn).await;
     }
@@ -641,6 +670,7 @@ pub struct Stream {
 
 /// Resolves the best transcoding and downloads it fully (a few MB) for gap-free, seekable playback.
 pub async fn fetch_stream(app: &AppHandle, st: &AppState, track_id: &str, urn: &str) -> Result<Stream, String> {
+    check_urn(urn)?;
     if crate::scweb::active(st) {
         let (url, label) = crate::scweb::stream_url(st, urn).await?;
         return download_stream(app, st, track_id, url, label).await;

@@ -127,6 +127,14 @@ export class Player extends EventTarget {
     this._emit('queue');
     if (this.index === -1) this.playAt(this.queue.length - 1);
   }
+  /** Adds songs at the end (autoplay). Returns how many were added. */
+  appendAuto(tracks) {
+    if (this.locked || !tracks.length) return 0;
+    this.queue.push(...tracks);
+    this._emit('queue');
+    return tracks.length;
+  }
+
   playNext(t) {
     if (this.locked) return;
     this.queue.splice(this.index + 1, 0, t);

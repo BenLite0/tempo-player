@@ -145,6 +145,8 @@ pub fn run() {
             commands::sp_play_context,
             commands::sp_artist,
             commands::sc_artist,
+            commands::sp_more_like,
+            commands::sc_related,
             commands::sc_artist_tracks,
             commands::sp_album,
             commands::sp_skip,

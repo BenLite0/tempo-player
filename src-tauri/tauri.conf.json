@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Tempo",
+        "title": "Tempo Player",
         "width": 1320,
         "height": 840,
         "minWidth": 960,
@@ -53,5 +53,6 @@
         ]
       }
     }
-  }
+  },
+  "mainBinaryName": "TempoPlayer"
 }

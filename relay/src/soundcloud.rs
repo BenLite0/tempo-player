@@ -115,6 +115,7 @@ pub fn allowed_path(path: &str) -> Option<&'static str> {
         ["tracks", urn] if urn_ok(urn) => Some("track"),
         ["tracks", urn, "streams"] if urn_ok(urn) => Some("streams"),
         ["tracks", urn, "download"] if urn_ok(urn) => Some("download"),
+        ["tracks", urn, "related"] if urn_ok(urn) => Some("search"),
         // artist pages
         ["users", urn] if urn_ok(urn) => Some("user"),
         ["users", urn, "tracks"] if urn_ok(urn) => Some("search"),
@@ -272,7 +273,13 @@ pub async fn proxy(
     let Some(kind) = allowed_path(&path) else {
         return json_error(StatusCode::NOT_FOUND, "Not available through the relay.");
     };
-    // Each invite gets a daily play allowance so one person can't use up the app's shared limit.
+    // Each invite gets a daily play allowance and an hourly request allowance, so one person can't
+    // use up the app's shared limits.
+    if let (Caller::Key(id), Some(keys)) = (&who, &st.keys) {
+        if !keys.allow_request(id) {
+            return json_error(StatusCode::TOO_MANY_REQUESTS, "Too many SoundCloud requests through this relay. Try again in a while.");
+        }
+    }
     if let (Caller::Key(id), "streams" | "download", Some(keys)) = (&who, kind, &st.keys) {
         if !keys.allow_play(id) {
             return json_error(StatusCode::TOO_MANY_REQUESTS, "You've reached today's SoundCloud limit on this relay. It resets at midnight UTC.");

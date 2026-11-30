@@ -929,13 +929,18 @@ function renderQueue() {
   const q = player.queue;
   const item = (t, i) => `<div class="q-item${i === player.index ? ' current' : ''}" data-q="${i}">
       <div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
-      <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}</div></div>
+      <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${t.autoplay ? '<span class="q-auto">Autoplay</span> ' : ''}${esc(t.artist)}</div></div>
       ${i === player.index ? '' : `<button class="icon-btn" data-qrm="${i}" title="Remove">${I.trash}</button>`}
     </div>`;
-  const upcoming = q.slice(player.index + 1);
+  // Drawing thousands of rows (a shuffled library) makes the panel sluggish; show the next 200.
+  const SHOW = 200;
+  const rest = q.length - (player.index + 1);
+  const upcoming = q.slice(player.index + 1, player.index + 1 + SHOW);
   $('#queue-list').innerHTML =
     (player.current ? `<div class="q-label">Now playing</div>${item(player.current, player.index)}` : '<div class="empty" style="padding:30px 10px"><p>Queue is empty</p></div>') +
-    (upcoming.length ? `<div class="q-label">Up next</div>${upcoming.map((t, k) => item(t, player.index + 1 + k)).join('')}` : '');
+    (upcoming.length ? `<div class="q-label">Up next${rest > 0 ? ` · ${rest}` : ''}</div>${upcoming.map((t, k) => item(t, player.index + 1 + k)).join('')}` : '') +
+    (rest > SHOW ? `<p class="g-note" style="text-align:center">…and ${rest - SHOW} more</p>` : '') +
+    (state.settings?.autoplay && !player.locked && player.current ? `<p class="g-note" style="text-align:center">Autoplay is on: similar songs follow when the queue ends.</p>` : '');
 }
 $('#queue-list').addEventListener('click', (e) => {
   const rm = e.target.closest('[data-qrm]');
@@ -996,6 +1001,89 @@ document.addEventListener('click', (e) => {
   if (!pop.hidden && !e.target.closest('.popover-anchor')) pop.hidden = true;
 });
 
+
+// ---------------------------------------------------------------- autoplay
+// When the last song in the queue starts, add up to 20 similar ones so the music carries on:
+// SoundCloud's related tracks; for Spotify, the artists' popular songs and songs in their genres
+// (Spotify removed recommendations for apps like Tempo); for your files, the same artists and a few
+// others from your library.
+const auto = { busy: false, seededBy: null, played: [] };
+
+function rememberPlayed(t) {
+  if (!t || auto.played[auto.played.length - 1] === t.id) return;
+  auto.played.push(t.id);
+  if (auto.played.length > 300) auto.played.shift();
+}
+
+const pick = (arr, n) => shuffleCopy(arr).slice(0, n);
+function shuffleCopy(a) {
+  const b = a.slice();
+  for (let i = b.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [b[i], b[j]] = [b[j], b[i]];
+  }
+  return b;
+}
+
+async function relatedFor(t) {
+  const recent = player.queue.slice(Math.max(0, player.index - 4), player.index + 1);
+  if (t.source === 'soundcloud' && t.urn && scAvailable()) return api.soundcloud.related(t.urn);
+  if (t.source === 'spotify' && state.sp.connected) {
+    const ids = [...new Set([t, ...recent.reverse()].filter((x) => x.source === 'spotify').flatMap((x) => (x.artists || []).map((a) => a.id)).filter(Boolean))];
+    if (ids.length) return api.spotify.moreLike(ids.slice(0, 2));
+  }
+  if (t.source === 'local') {
+    const names = new Set(recent.flatMap((x) => splitArtists(x.artist)).map((a) => a.toLowerCase()));
+    const playable = state.local.filter((x) => x.playable !== false);
+    const same = playable.filter((x) => splitArtists(x.artist).some((a) => names.has(a.toLowerCase())));
+    return [...pick(same, 10), ...pick(playable, 15)];
+  }
+  return [];
+}
+
+async function maybeAutoplay() {
+  const t = player.current;
+  if (!state.settings?.autoplay || !t || player.locked || player.context || player.repeat !== 'off') return;
+  if (player.index < player.queue.length - 1 || auto.busy || auto.seededBy === t.id) return;
+  auto.busy = true;
+  auto.seededBy = t.id;
+  try {
+    const skip = new Set([...player.queue.map((x) => x.id), ...auto.played]);
+    const seen = new Set();
+    const found = (await relatedFor(t)).filter((x) => {
+      const key = `${String(x.title).toLowerCase()}|${String(x.artist).toLowerCase()}`;
+      if (!isPlayable(x) || x.access === 'preview' || skip.has(x.id) || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const add = found.slice(0, 20).map((x) => ({ ...x, autoplay: true }));
+    if (!add.length || player.current?.id !== t.id) return;
+    const ended = !player.playing && !player.loading && player.index === player.queue.length - 1;
+    player.appendAuto(add);
+    if (ended) player.next(); // the queue ran out while we were looking
+  } catch (e) {
+    console.warn('autoplay', e);
+  } finally {
+    auto.busy = false;
+  }
+}
+
+player.addEventListener('track', () => {
+  rememberPlayed(player.current);
+  maybeAutoplay();
+});
+player.addEventListener('queue', () => maybeAutoplay());
+
+function renderAutoplayButton() {
+  $('#btn-autoplay').classList.toggle('on', !!state.settings?.autoplay);
+}
+$('#btn-autoplay').onclick = guard(async () => {
+  const on = !state.settings.autoplay;
+  await saveSettings({ autoplay: on });
+  renderAutoplayButton();
+  toast(on ? 'Autoplay on: similar songs play when the queue ends' : 'Autoplay off', { ms: 2000 });
+  if (on) maybeAutoplay();
+});
 
 // ---------------------------------------------------------------- artist & album links
 const splitArtists = (s) => String(s || '').split(/\s*(?:,|&|;| feat\.? | ft\.? | x )\s*/i).map((x) => x.trim()).filter(Boolean);
@@ -1427,6 +1515,7 @@ group.addEventListener('change', () => {
   api.group.setContext(ctx).catch(() => {});
 });
 group.addEventListener('fatal', (e) => toast(e.detail, { error: true, ms: 7000 }));
+group.addEventListener('warn', (e) => toast(e.detail, { ms: 5000 }));
 group.addEventListener('ended', () => toast(`${group.hostName || 'The host'} ended the session`));
 group.addEventListener('suggest', guard(async (e) => {
   const { track, from } = e.detail;
@@ -1835,6 +1924,7 @@ document.addEventListener('keydown', (e) => {
   setRange(vol, vol.value, 100);
   state.local = (await api.library.list()).map(localNorm);
   state.mixes = await api.mixes.list().catch(() => []);
+  renderAutoplayButton();
   go({ type: 'local' });
   player.spotifyMode = state.settings.spotifyPlayback === 'tempo' ? 'tempo' : 'app';
   refreshServices().then(() => {

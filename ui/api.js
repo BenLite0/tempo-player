@@ -7,6 +7,20 @@ const invoke = (cmd, args) => T.core.invoke(cmd, args).catch((e) => {
 export const listen = (event, cb) => T.event.listen(event, (e) => cb(e.payload));
 export const coverUrl = (file) => (file ? T.core.convertFileSrc(file, 'cover') : '');
 
+// Artist and album pages are expensive for Spotify (a dozen calls) and rarely change: keep them for
+// a few minutes so Back and revisits are instant and don't eat into rate limits.
+const cache = new Map();
+const TTL = 5 * 60 * 1000;
+function cached(key, fn) {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < TTL) return hit.value;
+  const value = fn();
+  cache.set(key, { at: Date.now(), value });
+  value.catch(() => cache.delete(key)); // don't keep failures
+  if (cache.size > 200) cache.delete(cache.keys().next().value);
+  return value;
+}
+
 export const api = {
   settings: {
     get: () => invoke('settings_get'),
@@ -45,8 +59,9 @@ export const api = {
     volume: (percent, deviceId) => invoke('sp_volume', { percent: Math.round(percent), deviceId }),
     state: () => invoke('sp_state'),
     token: () => invoke('sp_token'),
-    artist: (id) => invoke('sp_artist', { id }),
-    album: (id, cursor) => invoke('sp_album', { id, cursor })
+    artist: (id) => cached(`sp:${id}`, () => invoke('sp_artist', { id })),
+    album: (id, cursor) => cached(`spa:${id}:${cursor ?? ''}`, () => invoke('sp_album', { id, cursor })),
+    moreLike: (artistIds) => invoke('sp_more_like', { artistIds })
   },
 
   soundcloud: {
@@ -63,7 +78,8 @@ export const api = {
     removeInvite: () => invoke('sc_relay_clear'),
     createInvite: (name) => invoke('sc_create_invite', { name }),
     useWebToken: (token) => invoke('sc_web_token', { token }),
-    artist: (urn) => invoke('sc_artist', { urn }),
+    artist: (urn) => cached(`sc:${urn}`, () => invoke('sc_artist', { urn })),
+    related: (urn) => invoke('sc_related', { urn }),
     artistTracks: (urn, cursor) => invoke('sc_artist_tracks', { urn, cursor })
   },
 

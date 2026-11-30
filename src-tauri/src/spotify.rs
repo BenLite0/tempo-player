@@ -330,6 +330,65 @@ pub async fn artist(st: &AppState, id: &str) -> Result<Value, String> {
     }))
 }
 
+/// Songs to keep playing after `artist_ids`' songs (autoplay). Spotify removed recommendations and
+/// related artists for apps like Tempo, so this uses what's left: the artists' popular songs and
+/// songs in their genres, both via search.
+pub async fn more_like(st: &AppState, artist_ids: Vec<String>) -> Result<Vec<Track>, String> {
+    fn push(t: Track, out: &mut Vec<Track>) {
+        if !out.iter().any(|x| x.id == t.id || x.title.eq_ignore_ascii_case(&t.title)) {
+            out.push(t);
+        }
+    }
+    let mut out: Vec<Track> = vec![];
+    let mut genres: Vec<String> = vec![];
+    for id in artist_ids.iter().filter(|i| i.len() == 22 && i.bytes().all(|b| b.is_ascii_alphanumeric())).take(2) {
+        let Ok(a) = api(st, reqwest::Method::GET, &format!("/artists/{id}"), &[], None).await else { continue };
+        for g in a["genres"].as_array().into_iter().flatten().filter_map(Value::as_str).take(2) {
+            if !genres.iter().any(|x| x == g) {
+                genres.push(g.to_string());
+            }
+        }
+        let name = a["name"].as_str().unwrap_or_default().replace('"', "");
+        if let Ok(v) = api(
+            st,
+            reqwest::Method::GET,
+            "/search",
+            &[("q", format!("artist:\"{name}\"")), ("type", "track".into()), ("limit", "10".into())],
+            None,
+        )
+        .await
+        {
+            for t in v["tracks"]["items"].as_array().into_iter().flatten().filter_map(norm_track) {
+                push(t, &mut out);
+            }
+        }
+    }
+    // A random slice of each genre keeps autoplay from replaying the same hits every time.
+    let seed = crate::settings::now_ms();
+    for (i, g) in genres.iter().take(3).enumerate() {
+        let offset = (seed / 7 + i as u64 * 13) % 40;
+        if let Ok(v) = api(
+            st,
+            reqwest::Method::GET,
+            "/search",
+            &[
+                ("q", format!("genre:\"{}\"", g.replace('"', ""))),
+                ("type", "track".into()),
+                ("limit", "10".into()),
+                ("offset", offset.to_string()),
+            ],
+            None,
+        )
+        .await
+        {
+            for t in v["tracks"]["items"].as_array().into_iter().flatten().filter_map(norm_track) {
+                push(t, &mut out);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// An album (or single/EP): its details and tracks, 50 at a time.
 pub async fn album(st: &AppState, id: &str, cursor: Option<Value>) -> Result<Value, String> {
     let a = api(st, reqwest::Method::GET, &format!("/albums/{}", enc(id)), &[], None).await?;

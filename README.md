@@ -24,6 +24,15 @@ Artist and album names are links everywhere: in song lists, on album pages and i
 
 **Back** (top left, Alt+← or the mouse's back button) returns to where you were.
 
+## Autoplay
+
+With **∞** on (player bar, on by default), Tempo adds up to 20 similar songs when the last song in the queue starts, so the music carries on. Songs added this way are tagged *Autoplay* in the queue.
+- **SoundCloud:** SoundCloud's related tracks.
+- **Spotify:** Spotify removed recommendations for apps like Tempo, so autoplay uses the current artists' popular songs plus a random slice of songs in their genres (via search).
+- **Your music:** more by the same artists, plus a few others from your library.
+
+It skips songs you've recently played and is off while you're listening along to someone else (the host's queue decides).
+
 ## Quality: what "best available" means for each source
 
 | Source | Best quality available | How Tempo plays it |

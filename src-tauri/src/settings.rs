@@ -37,6 +37,8 @@ pub struct Settings {
     pub soundcloud_mode: String,
     /// The website's public Client ID, cached between runs (website mode).
     pub soundcloud_web_client_id: String,
+    /// Keep playing similar songs when the queue runs out.
+    pub autoplay: bool,
 }
 
 impl Default for Settings {
@@ -62,6 +64,7 @@ impl Default for Settings {
             relay_admin_key: String::new(),
             soundcloud_mode: "official".into(),
             soundcloud_web_client_id: String::new(),
+            autoplay: true,
         }
     }
 }

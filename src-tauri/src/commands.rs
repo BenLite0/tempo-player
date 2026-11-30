@@ -56,6 +56,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "navCollapsed",
         "relayAdminKey",
         "soundcloudMode",
+        "autoplay",
     ];
     let before = state.settings();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
@@ -266,6 +267,14 @@ pub async fn sp_artist(state: State<'_, AppState>, id: String) -> R<Value> {
 #[tauri::command]
 pub async fn sp_album(state: State<'_, AppState>, id: String, cursor: Option<Value>) -> R<Value> {
     spotify::album(&state, &id, cursor).await
+}
+#[tauri::command]
+pub async fn sp_more_like(state: State<'_, AppState>, artist_ids: Vec<String>) -> R<Vec<spotify::Track>> {
+    spotify::more_like(&state, artist_ids).await
+}
+#[tauri::command]
+pub async fn sc_related(state: State<'_, AppState>, urn: String) -> R<Vec<soundcloud::Track>> {
+    soundcloud::related(&state, &urn).await
 }
 #[tauri::command]
 pub async fn sc_artist(state: State<'_, AppState>, urn: String) -> R<Value> {

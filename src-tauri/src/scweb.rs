@@ -29,6 +29,10 @@ pub const DRM_NOTE: &str = "DRM-protected: only plays on soundcloud.com";
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static CLIENT_ID: Mutex<Option<String>> = Mutex::new(None);
 static ME: Mutex<Option<u64>> = Mutex::new(None);
+/// A 403 can mean a changed website key or just a blocked track; only re-check the key this often
+/// on 403s (each check downloads soundcloud.com's script files).
+static LAST_403_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
+const RECHECK_403: Duration = Duration::from_secs(10 * 60);
 static RENEW: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 /// Lets background calls open the hidden renewal window.
@@ -174,7 +178,15 @@ async fn get(st: &AppState, path_or_url: &str) -> Result<Value, String> {
             Err(Fail::Other(e)) => return Err(e),
             Err(Fail::Status(code @ (401 | 403))) => {
                 // A changed website key shows up as 401 (or 403 on stream links).
-                if !rediscovered {
+                let may_recheck = code == 401 || {
+                    let mut last = LAST_403_CHECK.lock().unwrap();
+                    let due = last.is_none_or(|t| t.elapsed() > RECHECK_403);
+                    if due {
+                        *last = Some(Instant::now());
+                    }
+                    due
+                };
+                if !rediscovered && may_recheck {
                     rediscovered = true;
                     let new = discover_client_id(st).await?;
                     if new != id || code == 401 {
@@ -481,6 +493,11 @@ pub async fn artist(st: &AppState, urn: &str) -> Result<Value, String> {
         .map(|v| page_of(&v, None).tracks)
         .unwrap_or_default();
     Ok(json!({ "profile": crate::soundcloud::profile(&u), "lists": lists, "popular": popular }))
+}
+
+pub async fn related(st: &AppState, urn: &str) -> Result<Vec<Track>, String> {
+    let v = get(st, &format!("/tracks/{}/related?limit=20", numeric_id(urn)?)).await?;
+    Ok(page_of(&v, None).tracks)
 }
 
 pub async fn artist_tracks(st: &AppState, urn: &str, cursor: Option<Value>) -> Result<Page, String> {

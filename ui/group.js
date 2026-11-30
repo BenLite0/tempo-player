@@ -23,6 +23,54 @@ export function shareTrack(t) {
   return o;
 }
 
+/**
+ * Tracks arrive from other people (the host's state, listeners' suggestions), so rebuild them from
+ * known-good fields only: right types, sane lengths, ids/links in their expected formats.
+ */
+const SOURCES = new Set(['spotify', 'soundcloud', 'local']);
+const str = (v, n = 300) => (typeof v === 'string' ? v.slice(0, n) : '');
+const SP_ID = /^[A-Za-z0-9]{22}$/;
+export function cleanShared(t) {
+  if (!t || typeof t !== 'object' || !SOURCES.has(t.source)) return null;
+  const o = {
+    source: t.source,
+    title: str(t.title) || 'Unknown title',
+    artist: str(t.artist),
+    album: str(t.album),
+    durationMs: Number.isFinite(+t.durationMs) ? Math.min(Math.max(0, +t.durationMs), 24 * 3600e3) : 0,
+    quality: str(t.quality, 60)
+  };
+  if (typeof t.artwork === 'string' && /^https:\/\/[^\s"'<>()\\]{1,500}$/.test(t.artwork)) o.artwork = t.artwork;
+  if (typeof t.link === 'string' && /^https:\/\/(open\.spotify\.com|soundcloud\.com)\/[^\s"'<>]{0,300}$/.test(t.link)) o.link = t.link;
+  if (t.source === 'spotify') {
+    const m = /^spotify:track:([A-Za-z0-9]{22})$/.exec(str(t.uri, 64));
+    if (!m) return null;
+    o.uri = m[0];
+    o.id = `sp:${m[1]}`;
+    o.artists = (Array.isArray(t.artists) ? t.artists : [])
+      .slice(0, 10)
+      .map((a) => ({ id: SP_ID.test(a?.id) ? a.id : '', name: str(a?.name, 120) }))
+      .filter((a) => a.name);
+    if (SP_ID.test(t.albumId)) o.albumId = t.albumId;
+  } else if (t.source === 'soundcloud') {
+    const urn = str(t.urn, 64);
+    if (!/^soundcloud:tracks:\d{1,20}$/.test(urn)) return null;
+    o.urn = urn;
+    o.id = `sc:${urn}`;
+    o.access = ['playable', 'preview', 'blocked'].includes(t.access) ? t.access : 'playable';
+    if (/^soundcloud:users:\d{1,20}$/.test(t.artistId)) o.artistId = t.artistId;
+    o.original = t.original === true;
+    o.originalPlayable = t.originalPlayable === true;
+    o.originalLossless = t.originalLossless === true;
+    o.originalFormat = /^[a-z0-9]{1,5}$/.test(t.originalFormat) ? t.originalFormat : '';
+  } else {
+    // Someone else's file: only its description travels; it's never playable as-is here.
+    o.id = `remote:${str(t.id, 80).replace(/[^\w:.-]/g, '')}`;
+    o.lossless = t.lossless === true;
+  }
+  return o;
+}
+
 /** Parses an invite: https://relay/join/CODE, tempo://join?relay=..&room=.., or a bare code. */
 export function parseInvite(text, defaultRelay) {
   const s = String(text || '').trim();
@@ -276,25 +324,41 @@ export class Group extends EventTarget {
         this._emit();
         return;
       case 'members':
-        this.members = m.members || [];
+        this.members = (Array.isArray(m.members) ? m.members : []).slice(0, 64).map((x) => ({
+          id: str(x?.id, 64),
+          name: str(x?.name, 40) || 'Listener',
+          role: x?.role === 'host' ? 'host' : 'guest'
+        }));
         if (this.role === 'guest') this.status = m.hostOnline ? 'live' : 'host-away';
         this._emit();
         return;
       case 'meta':
-        this.hostMeta = m;
-        this.hostName = m.hostName || m.from?.name || 'Host';
+        this.hostMeta = {
+          allowSuggestions: m.allowSuggestions !== false,
+          spotifyClientId: /^[0-9a-f]{32}$/i.test(m.spotifyClientId) ? m.spotifyClientId : ''
+        };
+        this.hostName = str(m.hostName, 40) || str(m.from?.name, 40) || 'Host';
         this._emit();
         return;
       case 'state':
         if (this.role !== 'guest') return;
         if (this.latest && m.seq < this.latest.seq && m.epoch === this.latest.epoch) return; // out of order
+        m.track = cleanShared(m.track);
+        m.upcoming = (Array.isArray(m.upcoming) ? m.upcoming : []).slice(0, 25).map(cleanShared).filter(Boolean);
+        m.pos = Number.isFinite(+m.pos) ? Math.max(0, +m.pos) : 0;
+        m.at = Number.isFinite(+m.at) ? +m.at : this.serverNow();
+        m.playing = m.playing === true;
+        m.loading = m.loading === true;
         this.latest = m;
         this._follow();
         this._emit();
         return;
-      case 'suggest':
-        if (this.role === 'host') this.dispatchEvent(new CustomEvent('suggest', { detail: m }));
+      case 'suggest': {
+        if (this.role !== 'host') return;
+        const track = cleanShared(m.track);
+        if (track) this.dispatchEvent(new CustomEvent('suggest', { detail: { track, from: { name: str(m.from?.name, 40) || 'A listener' } } }));
         return;
+      }
       case 'chat':
       case 'react':
         this.dispatchEvent(new CustomEvent(m.t, { detail: m }));
@@ -320,6 +384,9 @@ export class Group extends EventTarget {
           this._emit();
           this.dispatchEvent(new CustomEvent('ended'));
         }
+        return;
+      case 'warn':
+        this.dispatchEvent(new CustomEvent('warn', { detail: m.message || 'Slow down' }));
         return;
       case 'error':
         return this._fatal(m.message || 'The session ended.');

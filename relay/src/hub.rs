@@ -16,6 +16,32 @@ pub const MAX_MESSAGE: usize = 256 * 1024;
 pub const HOST_GRACE: Duration = Duration::from_secs(30 * 60);
 /// A room with nobody in it is kept this long.
 pub const EMPTY_GRACE: Duration = Duration::from_secs(10 * 60);
+/// Messages anyone may send per 10 seconds (state updates, pings, chat...). Excess is dropped.
+pub const BURST: u32 = 50;
+/// Song suggestions one listener may send per minute (each makes the host's Tempo search).
+pub const SUGGESTS_PER_MINUTE: u32 = 10;
+
+/// Counts events in a fixed time window.
+struct Window {
+    start: Instant,
+    count: u32,
+    len: Duration,
+    max: u32,
+}
+
+impl Window {
+    fn new(len: Duration, max: u32) -> Self {
+        Self { start: Instant::now(), count: 0, len, max }
+    }
+    fn allow(&mut self) -> bool {
+        if self.start.elapsed() > self.len {
+            self.start = Instant::now();
+            self.count = 0;
+        }
+        self.count += 1;
+        self.count <= self.max
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
@@ -49,6 +75,8 @@ struct Member {
     role: Role,
     conn: u64,
     out: Box<dyn Outbox>,
+    burst: Window,
+    suggests: Window,
 }
 
 struct Room {
@@ -200,7 +228,15 @@ impl Hub {
                 out.push(s.clone());
             }
         }
-        room.members.push(Member { id, name, role: req.role, conn, out });
+        room.members.push(Member {
+            id,
+            name,
+            role: req.role,
+            conn,
+            out,
+            burst: Window::new(Duration::from_secs(10), BURST),
+            suggests: Window::new(Duration::from_secs(60), SUGGESTS_PER_MINUTE),
+        });
         room.empty_since = None;
         if req.role == Role::Host {
             room.host_gone_since = None;
@@ -241,7 +277,18 @@ impl Hub {
 
         let mut rooms = self.rooms.lock().unwrap();
         let Some(room) = rooms.get_mut(&room_code) else { return };
-        let Some(me) = room.members.iter().find(|m| m.conn == conn) else { return };
+        let Some(me) = room.members.iter_mut().find(|m| m.conn == conn) else { return };
+        if !me.burst.allow() {
+            return; // flooding
+        }
+        if kind == "suggest" && !me.suggests.allow() {
+            // not "error": that ends the session on the listener's side
+            me.out.push(
+                json!({ "t": "warn", "code": "slow-down", "message": "That's a lot of requests. Wait a minute before adding more songs." })
+                    .to_string(),
+            );
+            return;
+        }
         let (role, my_id, my_name) = (me.role, me.id.clone(), me.name.clone());
 
         if kind == "ping" {
@@ -461,6 +508,27 @@ mod tests {
         hub.message("ROOM42", hc2, r#"{"t":"end"}"#);
         assert!(g.kinds().contains(&"end".to_string()));
         assert!(hub.room_info("ROOM42").is_none());
+    }
+
+    #[test]
+    fn floods_and_suggestion_spam_are_dropped() {
+        let hub = Hub::new();
+        let host = Inbox::default();
+        let g = Inbox::default();
+        hub.join(req("ROOM42", Role::Host, "h", SECRET), Box::new(host.clone())).unwrap();
+        let gc = hub.join(req("ROOM42", Role::Guest, "g", ""), Box::new(g.clone())).unwrap();
+        host.clear();
+        for _ in 0..20 {
+            hub.message("ROOM42", gc, r#"{"t":"suggest","track":{"id":"sp:1"}}"#);
+        }
+        let got = host.kinds().iter().filter(|k| *k == "suggest").count();
+        assert_eq!(got as u32, SUGGESTS_PER_MINUTE);
+        assert!(g.kinds().contains(&"warn".to_string()));
+        for _ in 0..200 {
+            hub.message("ROOM42", gc, r#"{"t":"ping","c":1}"#);
+        }
+        let pongs = g.kinds().iter().filter(|k| *k == "pong").count() as u32;
+        assert!(pongs < BURST, "{pongs}");
     }
 
     #[test]
