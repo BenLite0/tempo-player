@@ -73,7 +73,8 @@ jobs:
 
   macos:
     name: macOS app
-    runs-on: macos-latest
+    # Apple Silicon runners are often at capacity; the Intel one builds the same universal app.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
