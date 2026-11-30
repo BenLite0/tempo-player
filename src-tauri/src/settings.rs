@@ -23,6 +23,9 @@ pub struct Settings {
     pub relay_url: String,
     /// Whether people listening along may add songs to the host's queue.
     pub group_allow_suggestions: bool,
+    /// "app": Spotify plays in the Spotify app (or another Connect device), lossless capable.
+    /// "tempo": Spotify plays inside Tempo through the Web Playback SDK (no Spotify app needed).
+    pub spotify_playback: String,
 }
 
 impl Default for Settings {
@@ -41,6 +44,7 @@ impl Default for Settings {
             group_name: String::new(),
             relay_url: String::new(),
             group_allow_suggestions: true,
+            spotify_playback: "app".into(),
         }
     }
 }
@@ -75,6 +79,9 @@ pub struct Token {
     pub refresh_token: Option<String>,
     /// unix millis
     pub expires_at: u64,
+    /// Space-separated scopes Spotify granted (absent in tokens saved by older versions).
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 pub fn now_ms() -> u64 {

@@ -20,7 +20,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: cover: http://cover.localhost; connect-src 'self' ipc: http://ipc.localhost ws: wss: http: https:"
+      "csp": "default-src 'self'; script-src 'self' https://sdk.scdn.co; frame-src https://sdk.scdn.co; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: cover: http://cover.localhost; media-src 'self' blob: https:; connect-src 'self' ipc: http://ipc.localhost ws: wss: http: https:"
     }
   },
   "bundle": {

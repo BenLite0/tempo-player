@@ -13,6 +13,7 @@ export const api = {
     set: (patch) => invoke('settings_set', { patch })
   },
   openUrl: (url) => invoke('open_url', { url }),
+  cancelSignIn: () => invoke('oauth_cancel'),
   reveal: (path) => invoke('reveal', { path }),
 
   library: {
@@ -40,7 +41,8 @@ export const api = {
     pause: (deviceId) => invoke('sp_pause', { deviceId }),
     seek: (ms, deviceId) => invoke('sp_seek', { ms: Math.max(0, Math.round(ms)), deviceId }),
     volume: (percent, deviceId) => invoke('sp_volume', { percent: Math.round(percent), deviceId }),
-    state: () => invoke('sp_state')
+    state: () => invoke('sp_state'),
+    token: () => invoke('sp_token')
   },
 
   soundcloud: {

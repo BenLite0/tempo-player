@@ -78,6 +78,7 @@ async fn token_request(st: &AppState, form: &[(&str, &str)]) -> Result<Value, St
 
 fn save_token(st: &AppState, v: &Value) -> Token {
     let t = Token {
+        scope: None,
         access_token: v["access_token"].as_str().unwrap_or_default().to_string(),
         refresh_token: v["refresh_token"].as_str().map(String::from), // single-use: always replace
         expires_at: now_ms() + v["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60) * 1000,

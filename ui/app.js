@@ -1,6 +1,7 @@
 import { api, listen, coverUrl } from './api.js';
 import { Player } from './player.js';
 import { Group, parseInvite } from './group.js';
+import { InAppSpotify } from './spotify-sdk.js';
 
 // ---------------------------------------------------------------- helpers
 const $ = (s, el = document) => el.querySelector(s);
@@ -71,6 +72,8 @@ const guard = (fn) => async (...a) => {
 // ---------------------------------------------------------------- state
 const player = new Player();
 const group = new Group(player, (t) => resolveForMe(t));
+const inApp = new InAppSpotify();
+player.inApp = inApp;
 const state = {
   settings: null,
   local: [],
@@ -140,7 +143,8 @@ document.addEventListener('click', (e) => {
     const a = act.dataset.action;
     if (a === 'import') return importFiles();
     if (a === 'add-folder') return addFolder();
-    if (a === 'sp-connect' || a === 'sc-connect') return go({ type: 'settings' });
+    if (a === 'sp-connect') return state.settings.spotifyClientId ? go({ type: 'settings' }) : setupSpotify();
+    if (a === 'sc-connect') return go({ type: 'settings' });
     if (a === 'mix-new') return newMix();
     if (a === 'mix-add-all') return addViewToMix(act);
     if (a === 'mix-rename') return renameMix();
@@ -457,12 +461,17 @@ function renderSettings() {
   $('#view-body').innerHTML = `<div class="settings">
     <div class="card">
       <h3><span class="dot" style="background:var(--spotify)"></span>Spotify</h3>
-      <p>Create an app at <a data-href="https://developer.spotify.com/dashboard">developer.spotify.com/dashboard</a> (needs a Premium account), tick <b>Web API</b>, and add this Redirect URI. Playback goes through Spotify Connect: keep the Spotify app open with <b>Settings → Audio quality → Lossless</b> for 24-bit FLAC.</p>
+      <p>Spotify lets each developer app sign in only 5 accounts, so everyone using Tempo connects with <b>their own</b> free Spotify app (needs Premium). ${state.sp.connected ? '' : 'The guide walks you through it in about 2 minutes.'}</p>
+      ${state.sp.connected ? '' : `<div class="status-line" style="margin:0 0 12px"><button class="btn primary" data-set="sp-guide">Set up step by step</button></div>`}
       <div class="field"><label>Redirect URI</label><div class="copy"><code>${esc(s.redirects.spotify)}</code><button class="icon-btn" data-copy="${esc(s.redirects.spotify)}">${I.copy}</button></div></div>
       <div class="field"><label>Client ID</label><input type="text" id="sp-id" value="${esc(s.spotifyClientId)}" spellcheck="false" /></div>
       <div class="status-line">${state.sp.connected
         ? `<span class="status-pill ok">Connected as ${esc(state.sp.name || '')}</span><button class="btn" data-set="sp-logout">Disconnect</button>`
         : `<button class="btn spotify" data-set="sp-login">Connect Spotify</button>${state.sp.error ? `<span class="status-pill">${esc(state.sp.error)}</span>` : ''}`}</div>
+      <div class="g-label" style="margin-top:20px">Spotify playback</div>
+      <label class="g-radio"><input type="radio" name="sp-playback" value="app" ${s.spotifyPlayback !== 'tempo' ? 'checked' : ''}/> <span>Use the Spotify app<small>Lossless, up to 24-bit FLAC. Keep the Spotify app open with Settings → Audio quality → Lossless. Any Spotify Connect device works too.</small></span></label>
+      <label class="g-radio"><input type="radio" name="sp-playback" value="tempo" ${s.spotifyPlayback === 'tempo' ? 'checked' : ''}/> <span>Play inside Tempo<small>No Spotify app needed. Spotify's web quality (not lossless). Premium required.</small></span></label>
+      ${inAppStatusLine()}
     </div>
 
     <div class="card">
@@ -516,6 +525,7 @@ $('#view-body').addEventListener('change', guard(async (e) => {
   if (id === 'sc-secret') await saveSettings({ soundcloudClientSecret: e.target.value });
   if (id === 'sc-orig') await saveSettings({ preferSoundcloudOriginals: e.target.checked });
   if (id === 'bitperfect') await saveSettings({ bitPerfect: e.target.checked });
+  if (e.target.name === 'sp-playback') await setSpotifyPlayback(e.target.value);
   if (id === 'g-set-name') await saveSettings({ groupName: e.target.value.trim() });
   if (id === 'g-set-relay') await saveSettings({ relayUrl: e.target.value.trim().replace(/\/+$/, '') });
 }));
@@ -531,6 +541,19 @@ $('#view-body').addEventListener('click', guard(async (e) => {
   const b = e.target.closest('[data-set]');
   if (!b) return;
   const what = b.dataset.set;
+  if (what === 'sp-guide') return setupSpotify();
+  if (what === 'sp-reconnect') {
+    b.disabled = true;
+    b.textContent = 'Waiting for browser…';
+    try {
+      await api.spotify.login();
+      await refreshServices();
+      if (state.sp.canStream && player.spotifyMode === 'tempo') inApp.enable(player.volume).catch(() => {});
+    } finally {
+      renderSettings();
+    }
+    return;
+  }
   if (what === 'sp-login' || what === 'sc-login') {
     await flushSettingsInputs();
     b.disabled = true;
@@ -832,6 +855,8 @@ document.addEventListener('mousedown', (e) => {
 
 function modal(html, setup) {
   const back = $('#modal'), card = $('#modal-card');
+  card.className = 'modal';
+  card.onclick = null;
   card.innerHTML = html;
   back.hidden = false;
   return new Promise((resolve) => {
@@ -1102,9 +1127,9 @@ function renderGroup() {
     const need = t.source === 'spotify' ? 'Connect Spotify in Settings to hear Spotify songs.' : t.source === 'soundcloud' ? 'Connect SoundCloud or Spotify in Settings to hear this.' : 'Connect Spotify in Settings so Tempo can find this song for you.';
     unavailable = `<p class="g-note warn">Can't play “${esc(t.title)}” here. ${need}</p>`;
   }
-  const hostApp = group.hostMeta.spotifyClientId && !state.sp.connected
-    ? `<div class="g-note">To hear Spotify songs, connect your Spotify. You can use ${esc(host)}'s Spotify app ID; they need to add your Spotify email under <b>User Management</b> in their Spotify developer dashboard.
-         <div class="status-line"><button class="btn" data-g="use-host-app">Use ${esc(host)}'s app ID</button></div></div>`
+  const hostApp = !state.sp.connected
+    ? `<div class="g-note">Spotify songs play on <b>your own</b> Spotify (Premium). Connect it with your own free Spotify app; the guide takes about 2 minutes.
+         <div class="status-line"><button class="btn primary" data-g="sp-setup">Set up Spotify</button>${group.hostMeta.spotifyClientId ? `<button class="btn" data-g="use-host-app" title="${esc(host)} must add your Spotify email under User Management (max 5 people)">Use ${esc(host)}'s app ID</button>` : ''}</div></div>`
     : '';
   const upcoming = (m?.upcoming || []).slice(0, 12);
   groupBody.innerHTML = `
@@ -1194,6 +1219,7 @@ groupBody.addEventListener('click', guard(async (e) => {
     if (group.role === 'host' && !(await confirmDialog('End the session?', 'Everyone listening along will be disconnected.', { ok: 'End session', danger: true }))) return;
     group.leave();
   }
+  if (what === 'sp-setup') return setupSpotify();
   if (what === 'use-host-app') {
     await saveSettings({ spotifyClientId: group.hostMeta.spotifyClientId });
     go({ type: 'settings' });
@@ -1232,6 +1258,154 @@ listen('group://link', async () => {
   if (link) handleInvite(link);
 });
 
+
+// ---------------------------------------------------------------- Spotify: setup guide & playback mode
+function inAppStatusLine() {
+  if (state.settings.spotifyPlayback !== 'tempo') return '';
+  if (state.sp.connected && !state.sp.canStream) {
+    return `<div class="status-line"><span class="status-pill">Reconnect Spotify once to allow in-app playback</span><button class="btn spotify" data-set="sp-reconnect">Reconnect Spotify</button></div>`;
+  }
+  const label = { off: 'Starts when you play a Spotify song', loading: 'Starting Spotify’s player…', ready: 'Ready. “Tempo” appears as a Spotify device', error: inApp.error }[inApp.status];
+  return `<div class="status-line"><span class="status-pill${inApp.status === 'ready' ? ' ok' : ''}">${esc(label)}</span></div>`;
+}
+
+inApp.addEventListener('change', () => {
+  if (state.view.type === 'settings' && !document.activeElement?.matches('input[type=text], input[type=password]')) renderSettings();
+});
+inApp.addEventListener('error', (e) => toast(e.detail, { error: true, ms: 8000 }));
+
+async function setSpotifyPlayback(mode) {
+  await saveSettings({ spotifyPlayback: mode });
+  player.spotifyMode = mode;
+  if (mode === 'tempo') {
+    if (!state.sp.connected) toast('Connect Spotify to use in-app playback.', { ms: 4000 });
+    else if (!state.sp.canStream) toast('Reconnect Spotify once so Tempo is allowed to play it.', { ms: 5000 });
+    else inApp.enable(player.volume).catch(() => {});
+  } else {
+    inApp.disable();
+  }
+  // Move a Spotify song that's playing now to the new output, at the same spot.
+  if (player.mode === 'spotify' && player.current) {
+    const pos = player.livePosition();
+    const wasPlaying = player.playing;
+    if (mode === 'app' || inApp.status !== 'error') player.playAt(player.index, { startSecFn: () => pos, paused: !wasPlaying });
+  }
+  if (state.view.type === 'settings') renderSettings();
+}
+
+const SPOTIFY_ID = /^[0-9a-f]{32}$/i;
+
+/** Step-by-step: create your own Spotify developer app, paste its Client ID, connect. */
+function setupSpotify() {
+  const redirect = state.settings.redirects.spotify;
+  const copyRow = (label, value, note = '') =>
+    `<div class="wz-field"><div class="wz-label">${esc(label)}</div><div class="copy"><code>${esc(value)}</code><button class="icon-btn" data-copy="${esc(value)}" title="Copy">${I.copy}</button></div>${note ? `<div class="wz-hint">${note}</div>` : ''}</div>`;
+  const steps = [
+    {
+      title: 'Connect your Spotify',
+      body: () => `<p>Spotify lets each developer app sign in only 5 accounts, so everyone using Tempo connects with <b>their own</b> app. It's free and takes about 2 minutes.</p>
+        <ul class="wz-list"><li>You need <b>Spotify Premium</b> (Spotify requires it for developer apps and for playback control).</li>
+        <li>Nothing is shared with anyone: the app lives in your own Spotify account.</li></ul>`,
+      next: 'Start'
+    },
+    {
+      title: 'Create the app',
+      body: () => `<p>Open the dashboard, log in, and click <b>Create app</b>. Fill it in like this:</p>
+        <div class="status-line" style="margin:0 0 14px"><button class="btn spotify" data-wz="open">Open Spotify dashboard</button></div>
+        ${copyRow('App name', 'Tempo')}
+        ${copyRow('App description', 'My music player')}
+        ${copyRow('Redirect URI', redirect, 'Paste it, then click <b>Add</b>. It must match exactly.')}
+        <div class="wz-field"><div class="wz-label">Which API/SDKs are you planning to use?</div><div class="wz-hint">Tick <b>Web API</b> and <b>Web Playback SDK</b>.</div></div>
+        <div class="wz-hint">Accept the terms and click <b>Save</b>.</div>`,
+      next: 'I created it'
+    },
+    {
+      title: 'Copy your Client ID',
+      body: () => `<p>On your new app's page, open <b>Settings</b>. Under <b>Basic Information</b>, copy the <b>Client ID</b> and paste it here. (You don't need the Client secret.)</p>
+        <input class="modal-input" id="wz-id" placeholder="32 letters and numbers" spellcheck="false" value="${esc(state.settings.spotifyClientId)}" />
+        <div class="wz-error" id="wz-err"></div>`,
+      next: 'Next',
+      validate: async (card) => {
+        const v = card.querySelector('#wz-id').value.trim();
+        if (!SPOTIFY_ID.test(v)) {
+          card.querySelector('#wz-err').textContent = 'That doesn’t look like a Client ID. It’s 32 characters, letters a–f and numbers.';
+          return false;
+        }
+        if (v !== state.settings.spotifyClientId && state.sp.connected) await api.spotify.logout();
+        await saveSettings({ spotifyClientId: v });
+        return true;
+      }
+    },
+    {
+      title: 'Sign in',
+      body: () => state.sp.connected
+        ? `<p class="wz-ok">Connected as <b>${esc(state.sp.name || '')}</b>.</p><p>Spotify songs now play on your account, including in Listen together sessions.</p>`
+        : `<p>Click <b>Connect</b> and approve Tempo in your browser.</p>
+           <div class="status-line" style="margin:0 0 10px"><button class="btn spotify" data-wz="connect">Connect Spotify</button></div>
+           <div class="wz-hint" id="wz-wait" hidden>Waiting for your browser… If it shows <b>INVALID_CLIENT: Invalid redirect URI</b>, the Redirect URI in step 2 doesn't match: fix it in your app's settings, then <a data-wz="cancel">cancel</a> and try again.</div>
+           ${state.sp.error ? `<div class="wz-error">${esc(state.sp.error)}</div>` : ''}`,
+      next: () => (state.sp.connected ? 'Done' : null)
+    }
+  ];
+
+  return modal('', (card, done) => {
+    card.classList.add('wide');
+    let i = state.settings.spotifyClientId && !state.sp.connected ? 3 : 0;
+    if (state.sp.connected) i = 3;
+    let busy = false;
+    const draw = () => {
+      const st = steps[i];
+      const next = typeof st.next === 'function' ? st.next() : st.next;
+      card.innerHTML = `<div class="wz-steps">${steps.map((_, k) => `<i class="${k < i ? 'done' : k === i ? 'on' : ''}"></i>`).join('')}</div>
+        <h3>${esc(st.title)}</h3>${st.body()}
+        <div class="modal-actions">
+          ${i > 0 && !state.sp.connected ? '<button class="btn" data-wz="back">Back</button>' : '<button class="btn" data-wz="close">Close</button>'}
+          ${next ? `<button class="btn primary" data-wz="next">${esc(next)}</button>` : ''}
+        </div>`;
+    };
+    card.onclick = async (e) => {
+      const copy = e.target.closest('[data-copy]');
+      if (copy) {
+        await navigator.clipboard.writeText(copy.dataset.copy).catch(() => {});
+        return toast('Copied', { ms: 1200 });
+      }
+      const b = e.target.closest('[data-wz]');
+      if (!b || busy) return;
+      const a = b.dataset.wz;
+      if (a === 'open') return api.openUrl('https://developer.spotify.com/dashboard');
+      if (a === 'close') return done(state.sp.connected);
+      if (a === 'back') return ((i = Math.max(0, i - 1)), draw());
+      if (a === 'cancel') return api.cancelSignIn();
+      if (a === 'next') {
+        if (i === steps.length - 1) return done(true);
+        if (steps[i].validate && !(await steps[i].validate(card))) return;
+        i++;
+        return draw();
+      }
+      if (a === 'connect') {
+        busy = true;
+        b.disabled = true;
+        b.textContent = 'Waiting for browser…';
+        card.querySelector('#wz-wait').hidden = false;
+        let loginErr = '';
+        try {
+          await api.spotify.login();
+        } catch (err) {
+          loginErr = err.message;
+        }
+        busy = false;
+        await refreshServices();
+        if (!state.sp.connected && loginErr) state.sp.error = loginErr;
+        if (state.sp.connected && player.spotifyMode === 'tempo') inApp.enable(player.volume).catch(() => {});
+        if (state.view.type === 'settings') renderSettings();
+        renderGroup();
+        draw();
+      }
+    };
+    draw();
+  });
+}
+
 // ---------------------------------------------------------------- keyboard
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input, textarea')) return;
@@ -1257,7 +1431,11 @@ document.addEventListener('keydown', (e) => {
   state.local = (await api.library.list()).map(localNorm);
   state.mixes = await api.mixes.list().catch(() => []);
   go({ type: 'local' });
-  refreshServices();
+  player.spotifyMode = state.settings.spotifyPlayback === 'tempo' ? 'tempo' : 'app';
+  refreshServices().then(() => {
+    // Warm up the in-app player so the first Spotify song starts quickly.
+    if (player.spotifyMode === 'tempo' && state.sp.connected && state.sp.canStream) inApp.enable(player.volume).catch(() => {});
+  });
   const link = await api.group.takeLink().catch(() => null);
   if (link) handleInvite(link);
 })().catch((e) => toast(`Startup failed: ${e.message}`, { error: true, ms: 10000 }));

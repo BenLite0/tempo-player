@@ -322,3 +322,17 @@ input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
 /* A guest follows the host: their own transport is read-only. */
 body.guest #btn-prev, body.guest #btn-next, body.guest #btn-shuffle, body.guest #btn-repeat,
 body.guest #btn-play, body.guest #seek { opacity: .35; pointer-events: none; }
+
+/* ---------- Spotify setup guide ---------- */
+.modal.wide { width: 540px; }
+.wz-steps { display: flex; gap: 6px; margin-bottom: 18px; }
+.wz-steps i { flex: 1; height: 4px; border-radius: 4px; background: var(--line); }
+.wz-steps i.done { background: var(--stone); }
+.wz-steps i.on { background: var(--accent); }
+.wz-field { margin: 0 0 12px; }
+.wz-label { font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: var(--faint); margin-bottom: 6px; }
+.wz-hint { color: var(--muted); font-size: 12.5px; line-height: 1.5; margin-top: 6px; }
+.wz-hint a { color: var(--accent); cursor: pointer; text-decoration: underline; }
+.wz-error { color: var(--danger); font-size: 12.5px; margin-top: 8px; min-height: 1em; }
+.wz-ok { color: var(--spotify); }
+.wz-list { color: var(--muted); font-size: 13px; line-height: 1.6; padding-left: 18px; margin: 0 0 4px; }

@@ -18,6 +18,9 @@ export class Player extends EventTarget {
     this.duration = 0;
     this.engineStatus = null;
     this.spotifyDeviceId = '';
+    // 'app' = a Spotify Connect device such as the Spotify app; 'tempo' = Tempo's own in-app player
+    this.spotifyMode = 'app';
+    this.inApp = null; // InAppSpotify
     this.spotifyDeviceName = '';
     this._token = 0;
     this._errors = 0;
@@ -256,7 +259,8 @@ export class Player extends EventTarget {
     this.volume = v;
     clearTimeout(this._volTimer);
     this._volTimer = setTimeout(() => {
-      if (this.mode === 'spotify') api.spotify.volume(v * 100, this._sp?.deviceId).catch(() => {});
+      if (this.mode === 'spotify' && this._inAppActive()) this.inApp.setVolume(v);
+      else if (this.mode === 'spotify') api.spotify.volume(v * 100, this._sp?.deviceId).catch(() => {});
       else api.engine.volume(v).catch(() => {});
     }, 120);
     this._emit('volume');
@@ -289,10 +293,18 @@ export class Player extends EventTarget {
 
   // ---------- Spotify Connect ----------
   async _playSpotify(t, token, startSecFn, paused) {
-    const devices = await api.spotify.devices();
-    if (token !== this._token) return;
-    let dev = devices.find((d) => d.id === this.spotifyDeviceId) || devices.find((d) => d.active) || devices[0];
-    if (!dev) throw new Error('No Spotify device found. Open the Spotify app (Audio quality → Lossless), then try again.');
+    let dev;
+    if (this.spotifyMode === 'tempo' && this.inApp) {
+      const id = await this.inApp.enable(this.volume);
+      if (token !== this._token) return;
+      if (!id) throw new Error(this.inApp.error || 'Spotify’s in-app player isn’t available.');
+      dev = { id, name: 'Tempo (in-app)' };
+    } else {
+      const devices = await api.spotify.devices();
+      if (token !== this._token) return;
+      dev = devices.find((d) => d.id === this.spotifyDeviceId) || devices.find((d) => d.active) || devices[0];
+      if (!dev) throw new Error('No Spotify device found. Open the Spotify app (Audio quality → Lossless), or switch Settings → Spotify playback to “Play inside Tempo”.');
+    }
     this.mode = 'spotify';
     this.spotifyDeviceName = dev.name;
     // Spotify takes a moment to start; aim a little ahead so we land in sync.
@@ -305,7 +317,8 @@ export class Player extends EventTarget {
     this._setClock(start);
     this._setPlaying(true);
     if (paused) this.setPlaying(false).catch(() => {});
-    api.spotify.volume(this.volume * 100, dev.id).catch(() => {});
+    if (this._inAppActive()) this.inApp.setVolume(this.volume);
+    else api.spotify.volume(this.volume * 100, dev.id).catch(() => {});
     this._spPoll(1200);
   }
 
@@ -345,6 +358,9 @@ export class Player extends EventTarget {
   }
 
   // ---------- helpers ----------
+  _inAppActive() {
+    return !!(this.inApp?.deviceId && this._sp?.deviceId === this.inApp.deviceId);
+  }
   _fail(msg) {
     this.loading = false;
     this._error(msg);

@@ -5,11 +5,19 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
 pub const PORT: u16 = 43117;
+
+/// Set by `cancel()` to stop waiting for a browser sign-in (e.g. the user hit a wrong-redirect error).
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+pub fn cancel() {
+    CANCEL.store(true, Ordering::SeqCst);
+}
 
 pub fn redirect_uri(callback_path: &str) -> String {
     format!("http://127.0.0.1:{PORT}{callback_path}")
@@ -51,6 +59,7 @@ pub async fn authorize(
             .append_pair("state", &state);
     }
 
+    CANCEL.store(false, Ordering::SeqCst);
     let listener = TcpListener::bind(("127.0.0.1", PORT)).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AddrInUse {
             format!("Port {PORT} is busy (another sign-in in progress?). Try again in a moment.")
@@ -75,6 +84,9 @@ fn wait_for_code(listener: TcpListener, path: &str, state: &str, timeout: Durati
     loop {
         if Instant::now() > deadline {
             return Err("Sign-in timed out".into());
+        }
+        if CANCEL.swap(false, Ordering::SeqCst) {
+            return Err("Sign-in cancelled".into());
         }
         match listener.accept() {
             Ok((stream, _)) => {

@@ -143,6 +143,8 @@ pub fn run() {
             commands::sp_seek,
             commands::sp_volume,
             commands::sp_state,
+            commands::sp_token,
+            commands::oauth_cancel,
             commands::sc_status,
             commands::sc_login,
             commands::sc_logout,

@@ -14,7 +14,8 @@ use tauri::AppHandle;
 const API: &str = "https://api.spotify.com/v1";
 const ACCOUNTS: &str = "https://accounts.spotify.com";
 pub const CALLBACK: &str = "/spotify/callback";
-const SCOPES: &str = "user-library-read playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-read-currently-playing user-read-private";
+// `streaming` + `user-read-email` are what the Web Playback SDK needs ("Play Spotify inside Tempo").
+const SCOPES: &str = "user-library-read playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-read-currently-playing user-read-private user-read-email streaming";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +54,8 @@ pub struct Status {
     pub connected: bool,
     pub name: Option<String>,
     pub error: Option<String>,
+    /// The sign-in includes the `streaming` scope, so Spotify can play inside Tempo.
+    pub can_stream: bool,
 }
 
 fn client_id(st: &AppState) -> Result<String, String> {
@@ -77,7 +80,10 @@ async fn token_request(st: &AppState, form: &[(&str, &str)]) -> Result<Value, St
 }
 
 fn save_token(st: &AppState, v: &Value, previous_refresh: Option<String>) -> Token {
+    // Refresh responses may omit `scope`; keep what the original sign-in granted.
+    let scope = v["scope"].as_str().map(String::from).or_else(|| st.tokens.get("spotify").and_then(|t| t.scope));
     let t = Token {
+        scope,
         access_token: v["access_token"].as_str().unwrap_or_default().to_string(),
         refresh_token: v["refresh_token"].as_str().map(String::from).or(previous_refresh),
         expires_at: now_ms() + v["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60) * 1000,
@@ -205,17 +211,39 @@ fn norm_track(t: &Value) -> Option<Track> {
 }
 
 pub async fn status(st: &AppState) -> Status {
-    if st.tokens.get("spotify").is_none() {
-        return Status { connected: false, name: None, error: None };
-    }
+    let Some(tok) = st.tokens.get("spotify") else {
+        return Status { connected: false, name: None, error: None, can_stream: false };
+    };
+    let can_stream = tok.scope.as_deref().is_some_and(|s| s.split(' ').any(|x| x == "streaming"));
     match api(st, reqwest::Method::GET, "/me", &[], None).await {
         Ok(me) => Status {
             connected: true,
             name: me["display_name"].as_str().or(me["id"].as_str()).map(String::from),
             error: None,
+            can_stream,
         },
-        Err(e) => Status { connected: false, name: None, error: Some(e) },
+        Err(e) => Status { connected: false, name: None, error: Some(explain(&e)), can_stream: false },
     }
+}
+
+/// Turns Spotify's terse errors into something actionable.
+fn explain(e: &str) -> String {
+    let l = e.to_ascii_lowercase();
+    if l.contains("not registered") || l.contains("user not") {
+        return "This Spotify account isn't allowed to use this Client ID. Use your own Client ID \
+                (Settings → Spotify → Set up step by step), or ask the app's owner to add your Spotify \
+                email under User Management."
+            .into();
+    }
+    if l.contains("premium") {
+        return "Spotify requires Premium for this.".into();
+    }
+    e.to_string()
+}
+
+/// A current access token for the in-app player (Web Playback SDK asks for it periodically).
+pub async fn sdk_token(st: &AppState) -> Result<String, String> {
+    access_token(st).await
 }
 
 fn offset_of(cursor: Option<Value>) -> u64 {

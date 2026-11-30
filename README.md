@@ -19,7 +19,7 @@ To publish a proper release, push a version tag (`git tag v0.1.0 && git push --t
 
 | Source | Best quality available | How Tempo plays it |
 |---|---|---|
-| **Spotify** | **Lossless FLAC up to 24-bit/44.1 kHz** (Premium) | Through **Spotify Connect**. Spotify's lossless stream is DRM-protected and only Spotify's own app can decode it, so Tempo acts as the remote: you browse, queue and shuffle in Tempo, and the Spotify app plays the audio. In the Spotify app, set **Settings → Audio quality → Lossless**. |
+| **Spotify** | **Lossless FLAC up to 24-bit/44.1 kHz** (Premium) | Your choice in **Settings → Spotify playback**. **Use the Spotify app** (default, lossless): Spotify's lossless stream is DRM-protected and only Spotify's own app can decode it, so Tempo is the remote and the Spotify app plays the audio; set its **Audio quality → Lossless**. **Play inside Tempo**: Tempo becomes a Spotify device itself through Spotify's Web Playback SDK, so the Spotify app isn't needed, at Spotify's web quality (not lossless). |
 | **SoundCloud** | AAC ~160 kbps stream, or the **artist's original upload** when they've enabled downloads (often WAV/FLAC) | Tempo's own Rust engine plays the original whenever one is available, and the AAC stream otherwise. |
 | **Your files** | Whatever the file is: FLAC, ALAC, WAV, AIFF at any resolution, plus MP3, AAC and Vorbis | Decoded by Tempo's Rust engine and sent to your DAC **bit-perfect** using WASAPI exclusive mode, at the file's native sample rate. |
 
@@ -38,18 +38,19 @@ Mixes are saved in `%APPDATA%\app.tempo.player\mixes.json`.
 
 ## Connecting Spotify
 
-You already have a developer app. Spotify's rules for personal (Development Mode) apps changed in 2026:
+Spotify only lets a personal (Development Mode) developer app sign in **5 accounts**, and the app owner needs **Premium**. So **everyone connects with their own free developer app**. Tempo has a step-by-step guide for it: **Settings → Spotify → Set up step by step** (also offered when you click *Connect Spotify* in the sidebar, and to friends who join a Listen together session without Spotify). It takes about 2 minutes:
 
-- The **app owner needs Spotify Premium**. Playback control also requires Premium for whoever is listening.
-- A Development Mode app allows **5 users**. Anyone other than you must be added under **User Management** in the dashboard, using their Spotify account email.
-- Search returns at most 10 results per page.
+1. Open <https://developer.spotify.com/dashboard> and click **Create app**.
+2. Name it anything, add the Redirect URI `http://127.0.0.1:43117/spotify/callback`, tick **Web API** and **Web Playback SDK**, and save. The guide has copy buttons for each field.
+3. Copy the app's **Client ID** into Tempo, then click **Connect** and approve in your browser.
 
-Setup:
+If you'd rather share one app, the owner can add up to 5 friends' Spotify emails under **User Management**; friends in a session see a *Use host's app ID* button for that.
 
-1. At <https://developer.spotify.com/dashboard>, open your app → **Settings**. Under **APIs used**, tick **Web API**.
-2. Add this Redirect URI exactly: `http://127.0.0.1:43117/spotify/callback`
-3. In Tempo, go to **Settings**, paste the **Client ID**, and click **Connect Spotify**. Sign-in happens in your normal browser.
-4. Keep the Spotify desktop app open with **Audio quality → Lossless**. It's the device that plays Spotify tracks. You can pick a different Spotify device from the speaker menu in the player bar.
+**Spotify playback** (Settings → Spotify):
+- **Use the Spotify app**: lossless. Keep the Spotify desktop app open with **Audio quality → Lossless**. Any Spotify Connect device (phone, speaker) works too; pick it from the speaker menu in the player bar.
+- **Play inside Tempo**: no Spotify app needed; Spotify's web quality. It relies on the Widevine DRM that ships with Windows' WebView2 (Edge). Spotify doesn't officially list desktop apps as supported, so if your PC can't play protected audio, Tempo tells you and you can switch back. If you connected Spotify with an older version of Tempo, reconnect once to grant the extra permission.
+
+Premium is required either way: Spotify only allows playback control and in-app playback for Premium accounts.
 
 Tokens are stored in Windows Credential Manager.
 
@@ -71,11 +72,11 @@ Click the people icon in the player bar, then **Start session**, and send the in
 
 | You're playing | Your friend hears it from |
 |---|---|
-| A Spotify song | Their Spotify (they need Premium and must connect Spotify in Tempo) |
+| A Spotify song | Their Spotify, in their Spotify app or inside their Tempo (they need Premium and their own Spotify connection; the guide walks them through it) |
 | A SoundCloud song | Their Tempo, through SoundCloud, if they've connected it; otherwise a Spotify match |
 | One of your local files | Their own copy if their library has the same song; otherwise a Spotify (then SoundCloud) match |
 
-**Spotify for your friends.** Because of the 2026 rules, each friend either uses **your** Client ID (add their Spotify email under User Management in your dashboard; Tempo shows them a one-click **Use host's app ID** button), or creates their own developer app.
+**Spotify for your friends.** Each friend connects their own Spotify through the setup guide (it opens from the Listen together panel when they join). That avoids the 5-account limit entirely. Alternatively they can use your Client ID if you add their Spotify email under User Management.
 
 ### Where the session runs
 

@@ -47,6 +47,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "groupName",
         "relayUrl",
         "groupAllowSuggestions",
+        "spotifyPlayback",
     ];
     let before = state.settings();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
@@ -265,6 +266,14 @@ pub async fn sp_seek(state: State<'_, AppState>, ms: u64, device_id: Option<Stri
 #[tauri::command]
 pub async fn sp_volume(state: State<'_, AppState>, percent: u8, device_id: Option<String>) -> R<()> {
     spotify::volume(&state, percent, device_id).await
+}
+#[tauri::command]
+pub async fn sp_token(state: State<'_, AppState>) -> R<String> {
+    spotify::sdk_token(&state).await
+}
+#[tauri::command]
+pub fn oauth_cancel() {
+    crate::oauth::cancel()
 }
 #[tauri::command]
 pub async fn sp_state(state: State<'_, AppState>) -> R<Value> {
