@@ -336,7 +336,7 @@ fn urn_of(t: &Value) -> String {
     t["urn"].as_str().map(String::from).unwrap_or_else(|| format!("soundcloud:tracks:{}", t["id"]))
 }
 
-fn norm_track(t: &Value) -> Option<Track> {
+pub(crate) fn norm_track(t: &Value) -> Option<Track> {
     if let Some(kind) = t["kind"].as_str() {
         if kind != "track" {
             return None;
@@ -382,6 +382,9 @@ fn page(v: Value) -> Page {
 }
 
 pub async fn status(st: &AppState) -> Value {
+    if crate::scweb::active(st) {
+        return crate::scweb::status(st).await;
+    }
     if st.tokens.get("soundcloud").is_none() {
         let s = st.settings();
         return json!({
@@ -409,19 +412,34 @@ async fn paged(st: &AppState, path: &str, cursor: Option<Value>, extra: &[(&str,
 }
 
 pub async fn likes(st: &AppState, cursor: Option<Value>) -> Result<Page, String> {
+    if crate::scweb::active(st) {
+        return crate::scweb::likes(st, cursor).await;
+    }
     paged(st, "/me/likes/tracks", cursor, &[]).await
 }
 pub async fn mine(st: &AppState, cursor: Option<Value>) -> Result<Page, String> {
+    if crate::scweb::active(st) {
+        return crate::scweb::mine(st, cursor).await;
+    }
     paged(st, "/me/tracks", cursor, &[]).await
 }
 pub async fn playlist(st: &AppState, urn: &str, cursor: Option<Value>) -> Result<Page, String> {
+    if crate::scweb::active(st) {
+        return crate::scweb::playlist(st, urn, cursor).await;
+    }
     paged(st, &format!("/playlists/{urn}/tracks"), cursor, &[("access", "playable,preview".into())]).await
 }
 pub async fn search(st: &AppState, q: &str, cursor: Option<Value>) -> Result<Page, String> {
+    if crate::scweb::active(st) {
+        return crate::scweb::search(st, q, cursor).await;
+    }
     paged(st, "/tracks", cursor, &[("q", q.to_string()), ("access", "playable".into())]).await
 }
 
 pub async fn playlists(st: &AppState) -> Result<Value, String> {
+    if crate::scweb::active(st) {
+        return crate::scweb::playlists(st).await;
+    }
     let mut out = vec![];
     let mut next: Option<String> = None;
     loop {
@@ -456,6 +474,9 @@ pub async fn playlists(st: &AppState) -> Result<Value, String> {
 
 /// The artist's original upload (only when downloads are enabled). Returns a signed URL.
 pub async fn original_url(st: &AppState, urn: &str) -> Result<String, String> {
+    if crate::scweb::active(st) {
+        return crate::scweb::original_url(st, urn).await;
+    }
     if let Some(r) = relay(st) {
         let v = relay_get(st, &r, &format!("/tracks/{urn}/download"), &[]).await?;
         return v["redirectUri"]
@@ -546,6 +567,10 @@ pub struct Stream {
 
 /// Resolves the best transcoding and downloads it fully (a few MB) for gap-free, seekable playback.
 pub async fn fetch_stream(app: &AppHandle, st: &AppState, track_id: &str, urn: &str) -> Result<Stream, String> {
+    if crate::scweb::active(st) {
+        let (url, label) = crate::scweb::stream_url(st, urn).await?;
+        return download_stream(app, st, track_id, url, label).await;
+    }
     let s = get(st, &format!("/tracks/{urn}/streams"), &[]).await?;
     let candidates = [
         ("hls_aac_160_url", "AAC 160 kbps"),
@@ -557,7 +582,11 @@ pub async fn fetch_stream(app: &AppHandle, st: &AppState, track_id: &str, urn: &
         .iter()
         .find_map(|(k, l)| s[*k].as_str().map(|u| (u.to_string(), l.to_string())))
         .ok_or("SoundCloud returned no playable stream for this track.")?;
+    download_stream(app, st, track_id, url, label).await
+}
 
+/// Downloads a resolved stream link (HLS playlist or MP3 file) into one decodable buffer.
+async fn download_stream(app: &AppHandle, st: &AppState, track_id: &str, url: String, label: String) -> Result<Stream, String> {
     if !url.contains(".m3u8") && !label.starts_with("AAC") && url.contains("mp3") {
         let data =
             st.http.get(&url).send().await.map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?;

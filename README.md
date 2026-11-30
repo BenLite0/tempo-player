@@ -75,6 +75,18 @@ How it works: SoundCloud's keys identify the *app*, not the listener. Your relay
 
 In a **Listen together** session, everyone can play and search SoundCloud through the relay even without an invite.
 
+### Website mode (unofficial, opt-in)
+
+**Settings → SoundCloud → How Tempo connects → Website mode** lets anyone use SoundCloud in Tempo with just their SoundCloud login: no keys, no invite, no relay. Tempo then talks to SoundCloud the way the soundcloud.com website does:
+
+- it uses the website's own public Client ID, read from soundcloud.com's script files (and re-read automatically when SoundCloud changes it);
+- **Sign in with SoundCloud** opens SoundCloud's normal sign-in page in a Tempo window. You sign in there; Tempo saves the site's login in Windows Credential Manager and renews it quietly when it expires. If the window doesn't work, you can paste the `oauth_token` cookie from soundcloud.com instead.
+- You get your likes, uploads, playlists (including SoundCloud's mixes made for you) and search. Streams are AAC (160 kbps when your account gets it); copy-protected label releases are marked and only play on soundcloud.com; Go+ previews are marked.
+
+**Be aware:** this is against SoundCloud's API terms. It can stop working whenever SoundCloud changes their website, and SoundCloud could act on accounts that use it. Each person chooses it for themselves; it's off unless turned on. Streams are never saved. The approach follows [Cumulus](https://github.com/Pvff13/cumulus) (MIT), a SoundCloud player that works this way.
+
+Website mode works with Listen together too: friends using it hear SoundCloud songs through their own sign-in.
+
 ## Listen together
 
 Click the people icon in the player bar, then **Start session**, and send the invite link. Friends click it, Tempo opens, and they hear what you're playing at the same moment you do. You stay in control. They can add songs to your queue unless you turn that off.

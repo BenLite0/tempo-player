@@ -4,6 +4,7 @@ mod group;
 mod hls;
 mod library;
 mod mixes;
+mod scweb;
 mod oauth;
 mod settings;
 mod soundcloud;
@@ -97,6 +98,8 @@ pub fn run() {
                 cache_dir,
             ));
 
+            scweb::init(app.handle());
+
             // tempo://join?... invite links
             #[cfg(any(windows, target_os = "linux"))]
             {
@@ -178,6 +181,7 @@ pub fn run() {
             commands::sc_relay_set,
             commands::sc_relay_clear,
             commands::sc_create_invite,
+            commands::sc_web_token,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tempo");

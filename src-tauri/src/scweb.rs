@@ -1,0 +1,564 @@
+//! SoundCloud "website mode" (opt-in, unofficial).
+//!
+//! Instead of SoundCloud's official API (whose keys only Artist Pro accounts can get), this talks to
+//! the API that soundcloud.com itself uses (`api-v2.soundcloud.com`), the same way the website does:
+//! - with the website's own public Client ID, read from soundcloud.com's script files and re-read
+//!   whenever SoundCloud changes it;
+//! - signed in with the user's own SoundCloud login, captured from SoundCloud's normal sign-in page
+//!   (opened in a Tempo window; the user types their password into SoundCloud, never into Tempo).
+//!
+//! This is against SoundCloud's API terms, can break whenever the website changes, and SoundCloud
+//! could act on accounts that use it. Users turn it on knowingly (Settings → SoundCloud).
+//! Approach informed by Cumulus (MIT, github.com/Pvff13/cumulus).
+use crate::settings::{now_ms, Token};
+use crate::soundcloud::{norm_track, Page, Track};
+use crate::state::AppState;
+use serde_json::{json, Value};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager};
+
+const API: &str = "https://api-v2.soundcloud.com";
+const HOME: &str = "https://soundcloud.com/";
+const ASSETS: &str = "https://a-v2.sndcdn.com/assets/";
+const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const TOKEN_KEY: &str = "soundcloud-web";
+const WINDOW: &str = "soundcloud-signin";
+pub const DRM_NOTE: &str = "DRM-protected: only plays on soundcloud.com";
+
+static APP: OnceLock<AppHandle> = OnceLock::new();
+static CLIENT_ID: Mutex<Option<String>> = Mutex::new(None);
+static ME: Mutex<Option<u64>> = Mutex::new(None);
+static RENEW: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+/// Lets background calls open the hidden renewal window.
+pub fn init(app: &AppHandle) {
+    let _ = APP.set(app.clone());
+}
+
+pub fn active(st: &AppState) -> bool {
+    st.settings().soundcloud_mode == "web"
+}
+
+fn token(st: &AppState) -> Option<String> {
+    st.tokens.get(TOKEN_KEY).map(|t| t.access_token).filter(|t| !t.is_empty())
+}
+
+fn save_token(st: &AppState, value: &str) {
+    st.tokens.set(
+        TOKEN_KEY,
+        Some(&Token {
+            access_token: value.to_string(),
+            refresh_token: None,
+            // The website's login lasts a long time; we renew when SoundCloud refuses it.
+            expires_at: now_ms() + 365 * 86_400_000,
+            scope: None,
+        }),
+    );
+    *ME.lock().unwrap() = None;
+}
+
+// ---------------------------------------------------------------- client id
+
+fn script_urls(html: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut rest = html;
+    while let Some(i) = rest.find(ASSETS) {
+        let tail = &rest[i..];
+        let end = tail.find(|c| c == '"' || c == '\'' || c == ' ' || c == '>').unwrap_or(tail.len());
+        let url = &tail[..end];
+        if url.ends_with(".js") && !out.iter().any(|u| u == url) {
+            out.push(url.to_string());
+        }
+        rest = &tail[end..];
+    }
+    out
+}
+
+fn client_id_in(js: &str) -> Option<String> {
+    for marker in ["client_id:\"", "client_id=\"", "\"client_id\":\"", "client_id="] {
+        for (i, _) in js.match_indices(marker) {
+            let id: String = js[i + marker.len()..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            if id.len() == 32 {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+async fn get_text(st: &AppState, url: &str) -> Result<String, String> {
+    st.http
+        .get(url)
+        .header("User-Agent", UA)
+        .send()
+        .await
+        .map_err(|e| format!("Couldn't reach SoundCloud: {e}"))?
+        .text()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn discover_client_id(st: &AppState) -> Result<String, String> {
+    let html = get_text(st, HOME).await?;
+    // The id has always been in one of the last bundles, so look there first.
+    for url in script_urls(&html).iter().rev() {
+        if let Ok(js) = get_text(st, url).await {
+            if let Some(id) = client_id_in(&js) {
+                *CLIENT_ID.lock().unwrap() = Some(id.clone());
+                let _ = st.update_settings(|s| s.soundcloud_web_client_id = id.clone());
+                return Ok(id);
+            }
+        }
+    }
+    Err("Couldn't find SoundCloud's website key. The website may have changed; website mode may need an update.".into())
+}
+
+async fn client_id(st: &AppState) -> Result<String, String> {
+    if let Some(id) = CLIENT_ID.lock().unwrap().clone() {
+        return Ok(id);
+    }
+    let saved = st.settings().soundcloud_web_client_id;
+    if saved.len() == 32 {
+        *CLIENT_ID.lock().unwrap() = Some(saved.clone());
+        return Ok(saved);
+    }
+    discover_client_id(st).await
+}
+
+fn with_client_id(path_or_url: &str, id: &str) -> Result<String, String> {
+    let full = if path_or_url.starts_with("http") { path_or_url.to_string() } else { format!("{API}{path_or_url}") };
+    let mut url = url::Url::parse(&full).map_err(|e| e.to_string())?;
+    let pairs: Vec<(String, String)> =
+        url.query_pairs().filter(|(k, _)| k != "client_id").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    url.query_pairs_mut().clear().extend_pairs(pairs).append_pair("client_id", id);
+    Ok(url.to_string())
+}
+
+// ---------------------------------------------------------------- requests
+
+enum Fail {
+    Status(u16),
+    Other(String),
+}
+
+async fn fetch(st: &AppState, url: &str, oauth: Option<&str>) -> Result<Value, Fail> {
+    let mut req = st
+        .http
+        .get(url)
+        .header("User-Agent", UA)
+        .header("Accept", "application/json, text/javascript, */*; q=0.1")
+        .header("Origin", "https://soundcloud.com")
+        .header("Referer", "https://soundcloud.com/");
+    if let Some(t) = oauth {
+        req = req.header("Authorization", format!("OAuth {t}"));
+    }
+    let res = req.send().await.map_err(|e| Fail::Other(format!("Couldn't reach SoundCloud: {e}")))?;
+    let code = res.status().as_u16();
+    if !(200..300).contains(&code) {
+        return Err(Fail::Status(code));
+    }
+    res.json().await.map_err(|e| Fail::Other(e.to_string()))
+}
+
+/// GET against the website API, handling a changed client id and an expired login.
+async fn get(st: &AppState, path_or_url: &str) -> Result<Value, String> {
+    let mut id = client_id(st).await?;
+    let mut renewed = false;
+    let mut rediscovered = false;
+    loop {
+        let url = with_client_id(path_or_url, &id)?;
+        let tok = token(st);
+        match fetch(st, &url, tok.as_deref()).await {
+            Ok(v) => return Ok(v),
+            Err(Fail::Other(e)) => return Err(e),
+            Err(Fail::Status(code @ (401 | 403))) => {
+                // A changed website key shows up as 401 (or 403 on stream links).
+                if !rediscovered {
+                    rediscovered = true;
+                    let new = discover_client_id(st).await?;
+                    if new != id || code == 401 {
+                        id = new;
+                        continue;
+                    }
+                }
+                if code == 401 && tok.is_some() && !renewed {
+                    renewed = true;
+                    if renew(st).await.is_ok() {
+                        continue;
+                    }
+                    return Err("Your SoundCloud sign-in expired. Sign in again in Settings → SoundCloud.".into());
+                }
+                return Err(if code == 403 {
+                    "SoundCloud won't play this track here.".into()
+                } else {
+                    "SoundCloud refused the request. Sign in again in Settings → SoundCloud.".into()
+                });
+            }
+            Err(Fail::Status(404)) => return Err("Not found on SoundCloud.".into()),
+            Err(Fail::Status(429)) => return Err("SoundCloud is rate-limiting requests. Try again in a minute.".into()),
+            Err(Fail::Status(code)) => return Err(format!("SoundCloud error {code}")),
+        }
+    }
+}
+
+async fn me_id(st: &AppState) -> Result<u64, String> {
+    if let Some(id) = *ME.lock().unwrap() {
+        return Ok(id);
+    }
+    let me = get(st, "/me").await?;
+    let id = me["id"].as_u64().ok_or("SoundCloud didn't say who you are. Sign in again.")?;
+    *ME.lock().unwrap() = Some(id);
+    Ok(id)
+}
+
+// ---------------------------------------------------------------- sign-in
+
+/// Opens soundcloud.com in a Tempo window and waits for the site's login cookie.
+/// `hidden`: renew quietly using the window's remembered SoundCloud session.
+async fn cookie_window(app: &AppHandle, hidden: bool, refuse: Option<String>) -> Result<String, String> {
+    if let Some(w) = app.get_webview_window(WINDOW) {
+        let _ = w.close();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    let start = if hidden { HOME } else { "https://soundcloud.com/signin" };
+    tauri::WebviewWindowBuilder::new(app, WINDOW, tauri::WebviewUrl::External(start.parse().map_err(|_| "bad url")?))
+        .title("Sign in to SoundCloud")
+        .inner_size(480.0, 760.0)
+        .visible(!hidden)
+        .focused(!hidden)
+        .build()
+        .map_err(|e| format!("Couldn't open the sign-in window: {e}"))?;
+    let cookie_url: tauri::Url = HOME.parse().map_err(|_| "bad url")?;
+    let deadline = Instant::now() + if hidden { Duration::from_secs(20) } else { Duration::from_secs(15 * 60) };
+    loop {
+        tokio::time::sleep(Duration::from_millis(750)).await;
+        let Some(w) = app.get_webview_window(WINDOW) else {
+            return Err("Sign-in cancelled".into());
+        };
+        if let Ok(cookies) = w.cookies_for_url(cookie_url.clone()) {
+            let found = cookies
+                .iter()
+                .find(|c| c.name() == "oauth_token" && !c.value().is_empty() && Some(c.value()) != refuse.as_deref())
+                .map(|c| c.value().to_string());
+            if let Some(v) = found {
+                let _ = w.close();
+                return Ok(v);
+            }
+        }
+        if Instant::now() > deadline {
+            let _ = w.close();
+            return Err(if hidden { "Couldn't renew the SoundCloud sign-in." } else { "Sign-in timed out." }.into());
+        }
+    }
+}
+
+pub async fn login(app: &AppHandle, st: &AppState) -> Result<Value, String> {
+    let v = cookie_window(app, false, None).await?;
+    save_token(st, &v);
+    Ok(status(st).await)
+}
+
+/// Renews an expired login with the sign-in window's remembered session, without showing it.
+async fn renew(st: &AppState) -> Result<(), String> {
+    let _guard = RENEW.get_or_init(Default::default).lock().await;
+    let app = APP.get().ok_or("not ready")?;
+    let old = token(st);
+    let v = cookie_window(app, true, old).await?;
+    save_token(st, &v);
+    Ok(())
+}
+
+/// Fallback: the value of soundcloud.com's `oauth_token` cookie, pasted by the user.
+pub async fn use_token(st: &AppState, value: &str) -> Result<Value, String> {
+    let v = value.trim().trim_matches('"').trim_start_matches("OAuth ").trim();
+    if v.len() < 20 || v.contains(char::is_whitespace) {
+        return Err("That doesn't look like a SoundCloud oauth_token.".into());
+    }
+    let previous = token(st);
+    save_token(st, v);
+    let s = status(st).await;
+    if s["connected"] != true {
+        match previous {
+            Some(p) => save_token(st, &p),
+            None => st.tokens.set(TOKEN_KEY, None),
+        }
+        return Err("SoundCloud didn't accept that token.".into());
+    }
+    Ok(s)
+}
+
+pub async fn logout(app: &AppHandle, st: &AppState) {
+    st.tokens.set(TOKEN_KEY, None);
+    *ME.lock().unwrap() = None;
+    // Forget the sign-in window's SoundCloud session too, so the next sign-in starts fresh.
+    // (Tempo's own pages keep nothing in browser storage that matters.)
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.clear_all_browsing_data();
+    }
+}
+
+pub async fn status(st: &AppState) -> Value {
+    if token(st).is_none() {
+        return json!({ "connected": false, "web": true, "canSignIn": true });
+    }
+    match get(st, "/me").await {
+        Ok(me) => {
+            if let Some(id) = me["id"].as_u64() {
+                *ME.lock().unwrap() = Some(id);
+            }
+            json!({ "connected": true, "web": true, "name": me["username"] })
+        }
+        Err(e) => json!({ "connected": false, "web": true, "canSignIn": true, "error": e }),
+    }
+}
+
+// ---------------------------------------------------------------- tracks & lists
+
+fn transcodings(t: &Value) -> Vec<Value> {
+    t["media"]["transcodings"].as_array().cloned().unwrap_or_default()
+}
+
+/// Every full-length stream is encrypted (label releases): only SoundCloud's own players can play it.
+fn drm_only(t: &Value) -> bool {
+    let full: Vec<Value> = transcodings(t).into_iter().filter(|x| x["snipped"] != true).collect();
+    let proto = |x: &Value| x["format"]["protocol"].as_str().unwrap_or("").to_string();
+    full.iter().any(|x| proto(x).contains("encrypted")) && !full.iter().any(|x| matches!(proto(x).as_str(), "hls" | "progressive"))
+}
+
+/// The website's track objects, in the shape the rest of Tempo uses for SoundCloud.
+pub fn norm(t: &Value) -> Option<Track> {
+    let mut tr = norm_track(t)?;
+    let policy = t["policy"].as_str().unwrap_or("ALLOW");
+    tr.access = if policy == "BLOCK" || t["streamable"] == false || drm_only(t) {
+        "blocked".into()
+    } else if policy == "SNIP" {
+        "preview".into()
+    } else {
+        "playable".into()
+    };
+    let has = |preset: &str| transcodings(t).iter().any(|x| x["preset"].as_str().is_some_and(|p| p.starts_with(preset)));
+    tr.quality = if drm_only(t) {
+        DRM_NOTE.into()
+    } else if has("aac_160") {
+        "AAC 160 kbps".into()
+    } else if has("aac") {
+        "AAC 96 kbps".into()
+    } else {
+        "MP3 128 kbps".into()
+    };
+    // The website doesn't say what format an original download is, so Tempo streams these and
+    // offers the original only as a download.
+    tr.original = t["downloadable"].as_bool().unwrap_or(false) && t["has_downloads_left"].as_bool().unwrap_or(true);
+    tr.original_playable = false;
+    tr.original_lossless = false;
+    tr.original_format = String::new();
+    Some(tr)
+}
+
+fn page_of(v: &Value, next: Option<Value>) -> Page {
+    let items = v["collection"].as_array().cloned().unwrap_or_default();
+    Page {
+        tracks: items
+            .iter()
+            .filter_map(|i| norm(if i["track"].is_object() { &i["track"] } else { i }))
+            .collect(),
+        next,
+    }
+}
+
+async fn paged(st: &AppState, first: String, cursor: Option<Value>) -> Result<Page, String> {
+    let url = cursor.as_ref().and_then(|c| c.as_str()).map(String::from).unwrap_or(first);
+    let v = get(st, &url).await?;
+    let next = v["next_href"].as_str().map(|s| json!(s));
+    Ok(page_of(&v, next))
+}
+
+pub async fn likes(st: &AppState, cursor: Option<Value>) -> Result<Page, String> {
+    let me = me_id(st).await?;
+    paged(st, format!("/users/{me}/track_likes?limit=50"), cursor).await
+}
+
+pub async fn mine(st: &AppState, cursor: Option<Value>) -> Result<Page, String> {
+    let me = me_id(st).await?;
+    paged(st, format!("/users/{me}/tracks?limit=50"), cursor).await
+}
+
+pub async fn search(st: &AppState, q: &str, cursor: Option<Value>) -> Result<Page, String> {
+    let first = format!("/search/tracks?q={}&limit=30", urlencode(q));
+    paged(st, first, cursor).await
+}
+
+fn urlencode(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+/// Your playlists, albums and the ones you liked, plus SoundCloud's mixes made for you.
+pub async fn playlists(st: &AppState) -> Result<Value, String> {
+    let mut out = vec![];
+    let mut seen = std::collections::HashSet::new();
+    let mut next = Some("/me/library/all?limit=50".to_string());
+    let mut pages = 0;
+    while let Some(url) = next.take() {
+        let v = get(st, &url).await?;
+        for item in v["collection"].as_array().into_iter().flatten() {
+            let p = if item["playlist"].is_object() { &item["playlist"] } else { &item["system_playlist"] };
+            let Some(title) = p["title"].as_str() else { continue };
+            // Numeric id for normal playlists; the urn for SoundCloud's own ("system") mixes.
+            let id = match p["id"].as_u64() {
+                Some(n) if item["playlist"].is_object() => n.to_string(),
+                _ => p["urn"].as_str().unwrap_or_default().to_string(),
+            };
+            if id.is_empty() || !seen.insert(id.clone()) {
+                continue;
+            }
+            let art = p["artwork_url"].as_str().or(p["calculated_artwork_url"].as_str()).unwrap_or_default();
+            out.push(json!({
+                "id": id,
+                "name": title,
+                "count": p["track_count"].as_u64().or_else(|| p["tracks"].as_array().map(|a| a.len() as u64)),
+                "artwork": art.replace("-large", "-t500x500"),
+            }));
+        }
+        pages += 1;
+        next = v["next_href"].as_str().filter(|_| pages < 10).map(String::from);
+    }
+    Ok(json!(out))
+}
+
+/// A playlist's tracks. The website sends the first few in full and the rest as bare ids, which
+/// are fetched 50 at a time as the list is scrolled (the cursor carries the remaining ids).
+pub async fn playlist(st: &AppState, id: &str, cursor: Option<Value>) -> Result<Page, String> {
+    let (full, ids): (Vec<Track>, Vec<u64>) = match cursor {
+        Some(c) => (vec![], c["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect()),
+        None => {
+            let path = if id.starts_with("soundcloud:system-playlists:") {
+                format!("/system-playlists/{id}")
+            } else {
+                format!("/playlists/{}", id.trim_start_matches("soundcloud:playlists:"))
+            };
+            let v = get(st, &path).await?;
+            let mut full = vec![];
+            let mut ids = vec![];
+            for t in v["tracks"].as_array().into_iter().flatten() {
+                if t["title"].is_string() {
+                    full.extend(norm(t));
+                } else if let Some(n) = t["id"].as_u64() {
+                    ids.push(n);
+                }
+            }
+            (full, ids)
+        }
+    };
+    let (batch, rest) = ids.split_at(ids.len().min(50));
+    let mut tracks = full;
+    if !batch.is_empty() {
+        let list = batch.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        let v = get(st, &format!("/tracks?ids={list}")).await?;
+        // keep the playlist's order
+        let by_id: std::collections::HashMap<u64, Value> =
+            v.as_array().into_iter().flatten().filter_map(|t| t["id"].as_u64().map(|i| (i, t.clone()))).collect();
+        tracks.extend(batch.iter().filter_map(|i| by_id.get(i)).filter_map(norm));
+    }
+    let next = (!rest.is_empty()).then(|| json!({ "ids": rest }));
+    Ok(Page { tracks, next })
+}
+
+fn numeric_id(urn: &str) -> Result<u64, String> {
+    urn.rsplit(':').next().and_then(|s| s.parse().ok()).ok_or_else(|| "Unknown SoundCloud track".to_string())
+}
+
+/// Picks the best plain (non-DRM, full-length) stream and resolves it to a playable URL.
+/// Returns (url, quality label).
+pub async fn stream_url(st: &AppState, urn: &str) -> Result<(String, String), String> {
+    let t = get(st, &format!("/tracks/{}", numeric_id(urn)?)).await?;
+    if t["policy"] == "BLOCK" {
+        return Err("This track isn't available in your country.".into());
+    }
+    let all = transcodings(&t);
+    let full: Vec<&Value> = all.iter().filter(|x| x["snipped"] != true).collect();
+    let is = |x: &&Value, proto: &str, mime: &str| {
+        x["format"]["protocol"] == proto && x["format"]["mime_type"].as_str().is_some_and(|m| m.starts_with(mime))
+    };
+    let preset = |x: &&Value| x["preset"].as_str().unwrap_or("").to_string();
+    let pick = full
+        .iter()
+        .find(|x| is(x, "hls", "audio/mp4") && preset(x).starts_with("aac_160"))
+        .map(|x| (*x, "AAC 160 kbps"))
+        .or_else(|| full.iter().find(|x| is(x, "hls", "audio/mp4")).map(|x| (*x, "AAC 96 kbps")))
+        .or_else(|| full.iter().find(|x| is(x, "progressive", "audio/mpeg")).map(|x| (*x, "MP3 128 kbps")))
+        .or_else(|| full.iter().find(|x| is(x, "hls", "audio/mpeg")).map(|x| (*x, "MP3 128 kbps")));
+    let Some((tc, label)) = pick else {
+        if all.iter().any(|x| x["format"]["protocol"].as_str().is_some_and(|p| p.contains("encrypted"))) {
+            return Err(format!("{DRM_NOTE}."));
+        }
+        if t["policy"] == "SNIP" || !all.is_empty() {
+            return Err("Only a preview of this track is available (SoundCloud Go+).".into());
+        }
+        return Err("SoundCloud has no playable stream for this track.".into());
+    };
+    let auth = t["track_authorization"].as_str().unwrap_or_default();
+    let base = tc["url"].as_str().ok_or("SoundCloud sent no stream link")?;
+    let sep = if base.contains('?') { '&' } else { '?' };
+    let v = get(st, &format!("{base}{sep}track_authorization={}", urlencode(auth))).await?;
+    let url = v["url"].as_str().ok_or("SoundCloud sent no stream link")?.to_string();
+    Ok((url, label.to_string()))
+}
+
+/// The artist's original file, when they allow downloads.
+pub async fn original_url(st: &AppState, urn: &str) -> Result<String, String> {
+    let v = get(st, &format!("/tracks/{}/download", numeric_id(urn)?)).await?;
+    v["redirectUri"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .map(String::from)
+        .ok_or_else(|| "The artist hasn't made the original file available.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_scripts_and_client_id() {
+        let html = r#"<script crossorigin src="https://a-v2.sndcdn.com/assets/0-abc.js"></script>
+            <script src="https://a-v2.sndcdn.com/assets/55-7f9.js"></script>
+            <link href="https://a-v2.sndcdn.com/assets/x.css">
+            <script src="https://a-v2.sndcdn.com/assets/0-abc.js"></script>"#;
+        assert_eq!(script_urls(html), ["https://a-v2.sndcdn.com/assets/0-abc.js", "https://a-v2.sndcdn.com/assets/55-7f9.js"]);
+        assert_eq!(
+            client_id_in(r#"x({client_id:"AbCdEfGhIjKlMnOpQrStUvWxYz012345",env:"p"})"#).as_deref(),
+            Some("AbCdEfGhIjKlMnOpQrStUvWxYz012345")
+        );
+        assert_eq!(client_id_in(r#"client_id:"tooshort""#), None);
+    }
+
+    #[test]
+    fn client_id_param_is_replaced() {
+        assert_eq!(with_client_id("/me", "X").unwrap(), "https://api-v2.soundcloud.com/me?client_id=X");
+        assert_eq!(
+            with_client_id("https://api-v2.soundcloud.com/a?offset=3&client_id=OLD&limit=2", "X").unwrap(),
+            "https://api-v2.soundcloud.com/a?offset=3&limit=2&client_id=X"
+        );
+    }
+
+    fn track(transcodings: Value, policy: &str) -> Value {
+        json!({ "kind": "track", "id": 7, "title": "T", "user": { "username": "U" }, "duration": 1000,
+                "policy": policy, "media": { "transcodings": transcodings } })
+    }
+
+    #[test]
+    fn access_and_drm() {
+        let plain = json!([{ "url": "u", "preset": "aac_160k", "snipped": false,
+                             "format": { "protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\"" } }]);
+        let drm = json!([{ "url": "u", "preset": "aac_160k", "snipped": false,
+                           "format": { "protocol": "ctr-encrypted-hls", "mime_type": "audio/mp4" } }]);
+        let t = norm(&track(plain, "ALLOW")).unwrap();
+        assert_eq!((t.access.as_str(), t.quality.as_str()), ("playable", "AAC 160 kbps"));
+        assert_eq!(t.urn, "soundcloud:tracks:7");
+        let d = norm(&track(drm, "MONETIZE")).unwrap();
+        assert_eq!((d.access.as_str(), d.quality.as_str()), ("blocked", DRM_NOTE));
+        assert_eq!(norm(&track(json!([]), "SNIP")).unwrap().access, "preview");
+        assert_eq!(norm(&track(json!([]), "BLOCK")).unwrap().access, "blocked");
+    }
+}

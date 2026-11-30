@@ -33,6 +33,10 @@ pub struct Settings {
     pub soundcloud_relay_key: String,
     /// Your own relay's ADMIN_KEY, for creating SoundCloud invites (relay owners only).
     pub relay_admin_key: String,
+    /// "official" (API keys / invite) or "web" (website mode: unofficial, see scweb.rs).
+    pub soundcloud_mode: String,
+    /// The website's public Client ID, cached between runs (website mode).
+    pub soundcloud_web_client_id: String,
 }
 
 impl Default for Settings {
@@ -56,6 +60,8 @@ impl Default for Settings {
             soundcloud_relay_url: String::new(),
             soundcloud_relay_key: String::new(),
             relay_admin_key: String::new(),
+            soundcloud_mode: "official".into(),
+            soundcloud_web_client_id: String::new(),
         }
     }
 }

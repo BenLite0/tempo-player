@@ -55,6 +55,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "spotifyPlayback",
         "navCollapsed",
         "relayAdminKey",
+        "soundcloudMode",
     ];
     let before = state.settings();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
@@ -309,6 +310,9 @@ pub async fn sc_status(state: State<'_, AppState>) -> R<Value> {
 }
 #[tauri::command]
 pub async fn sc_login(app: AppHandle, state: State<'_, AppState>) -> R<Value> {
+    if crate::scweb::active(&state) {
+        return crate::scweb::login(&app, &state).await;
+    }
     soundcloud::login(&app, &state).await
 }
 /// Uses a SoundCloud invite from someone's relay (checked before saving).
@@ -341,8 +345,18 @@ pub async fn sc_create_invite(state: State<'_, AppState>, name: String) -> R<Val
     soundcloud::create_invite(&state, &name).await
 }
 #[tauri::command]
-pub fn sc_logout(state: State<'_, AppState>) {
-    soundcloud::logout(&state)
+pub async fn sc_logout(app: AppHandle, state: State<'_, AppState>) -> R<()> {
+    if crate::scweb::active(&state) {
+        crate::scweb::logout(&app, &state).await;
+    } else {
+        soundcloud::logout(&state);
+    }
+    Ok(())
+}
+/// Website mode fallback: the value of soundcloud.com's `oauth_token` cookie, pasted by the user.
+#[tauri::command]
+pub async fn sc_web_token(state: State<'_, AppState>, token: String) -> R<Value> {
+    crate::scweb::use_token(&state, &token).await
 }
 #[tauri::command]
 pub async fn sc_likes(state: State<'_, AppState>, cursor: Option<Value>) -> R<soundcloud::Page> {

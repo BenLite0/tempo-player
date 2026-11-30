@@ -508,31 +508,11 @@ function renderSettings() {
 
     <div class="card">
       <h3><span class="dot" style="background:var(--soundcloud)"></span>SoundCloud</h3>
-      ${s.soundcloudRelayKey
-        ? `<p>You have SoundCloud through an invite from <b>${esc(hostOf(s.soundcloudRelayUrl))}</b>: search and play anything, no keys needed. Connect your account to see your own likes and playlists.</p>`
-        : state.sc.connected
-        ? `<p>Connected with your own SoundCloud app.</p>`
-        : `<p>Got a SoundCloud invite link from a friend? Paste it here. You'll be able to search, play and sign in to your own account without any keys.</p>
-           <div class="field"><label>Invite link</label><div class="inline-field"><input type="text" id="sc-invite" placeholder="https://…/connect/tk1…" spellcheck="false" /><button class="btn" data-set="sc-invite">Use invite</button></div></div>`}
-      <div class="status-line">${state.sc.connected
-        ? `<span class="status-pill ok">Connected as ${esc(state.sc.name || '')}</span><button class="btn" data-set="sc-logout">Disconnect</button>`
-        : state.sc.canSignIn ? `<button class="btn soundcloud" data-set="sc-login">Connect SoundCloud</button>${state.sc.error ? `<span class="status-pill">${esc(state.sc.error)}</span>` : ''}` : ''}
-        ${s.soundcloudRelayKey ? `<button class="btn" data-set="sc-invite-remove">Remove invite</button>` : ''}</div>
-      <label class="toggle" style="margin-top:14px"><input type="checkbox" id="sc-orig" ${s.preferSoundcloudOriginals ? 'checked' : ''}/> Play the artist’s original file when available</label>
-      <details class="set-more" ${s.soundcloudClientId && !s.soundcloudRelayKey ? 'open' : ''}>
-        <summary>Your own SoundCloud app</summary>
-        <p>Only needed if you have your own SoundCloud API app (SoundCloud requires Artist Pro). Register it at <a data-href="https://soundcloud.com/you/apps">soundcloud.com/you/apps</a> and add this Redirect URI. Streams are AAC 160 kbps; when an artist enables downloads, Tempo plays their original file, often lossless WAV/FLAC.</p>
-        <div class="field"><label>Redirect URI</label><div class="copy"><code>${esc(s.redirects.soundcloud)}</code><button class="icon-btn" data-copy="${esc(s.redirects.soundcloud)}">${I.copy}</button></div></div>
-        <div class="field"><label>Client ID</label><input type="text" id="sc-id" value="${esc(s.soundcloudClientId)}" spellcheck="false" /></div>
-        <div class="field"><label>Client Secret</label><input type="password" id="sc-secret" value="${esc(s.soundcloudClientSecret)}" spellcheck="false" /></div>
-      </details>
-      <details class="set-more">
-        <summary>Share SoundCloud with friends</summary>
-        <p>For relay owners. Gives a friend SoundCloud in Tempo through your relay (Settings → Listen together) without sharing your keys. Your relay needs <code>SOUNDCLOUD_CLIENT_ID</code>, <code>SOUNDCLOUD_CLIENT_SECRET</code> and <code>ADMIN_KEY</code> set (see the README). To cancel an invite later, add its id to <code>REVOKED_KEYS</code> on the relay.</p>
-        <div class="field"><label>Relay admin key</label><input type="password" id="relay-admin" value="${esc(s.relayAdminKey)}" placeholder="The ADMIN_KEY you set on your relay" spellcheck="false" /></div>
-        <div class="field"><label>Friend's name</label><div class="inline-field"><input type="text" id="inv-name" placeholder="e.g. Sam" /><button class="btn" data-set="sc-create-invite">Create invite</button></div></div>
-        <div id="inv-out"></div>
-      </details>
+      <div class="g-label" style="margin-top:4px">How Tempo connects</div>
+      <label class="g-radio"><input type="radio" name="sc-mode" value="official" ${s.soundcloudMode !== 'web' ? 'checked' : ''}/> <span>Official API<small>Your own keys (Artist Pro) or a friend's invite. The way SoundCloud allows.</small></span></label>
+      <label class="g-radio"><input type="radio" name="sc-mode" value="web" ${s.soundcloudMode === 'web' ? 'checked' : ''}/> <span>Website mode (unofficial)<small>Sign in with any SoundCloud account; Tempo talks to SoundCloud the way soundcloud.com does. Against SoundCloud's API terms: it can stop working without warning, and SoundCloud could act on accounts that use it.</small></span></label>
+      <div class="set-divider"></div>
+      ${s.soundcloudMode === 'web' ? scWebSettings(s) : scOfficialSettings(s)}
     </div>
 
     <div class="card">
@@ -575,6 +555,7 @@ $('#view-body').addEventListener('change', guard(async (e) => {
   if (id === 'sc-orig') await saveSettings({ preferSoundcloudOriginals: e.target.checked });
   if (id === 'bitperfect') await saveSettings({ bitPerfect: e.target.checked });
   if (e.target.name === 'sp-playback') await setSpotifyPlayback(e.target.value);
+  if (e.target.name === 'sc-mode') await setSoundcloudMode(e.target.value);
   if (id === 'relay-admin') await saveSettings({ relayAdminKey: e.target.value.trim() });
   if (id === 'g-set-name') await saveSettings({ groupName: e.target.value.trim() });
   if (id === 'g-set-relay') await saveSettings({ relayUrl: e.target.value.trim().replace(/\/+$/, '') });
@@ -619,6 +600,14 @@ $('#view-body').addEventListener('click', guard(async (e) => {
   }
   if (what === 'sp-logout') await api.spotify.logout(), await refreshServices(), renderSettings();
   if (what === 'sc-logout') await api.soundcloud.logout(), await refreshServices(), renderSettings();
+  if (what === 'sc-web-token') {
+    const v = $('#sc-web-token').value.trim();
+    if (!v) return;
+    await api.soundcloud.useWebToken(v);
+    await refreshServices();
+    toast('Signed in to SoundCloud');
+    return renderSettings();
+  }
   if (what === 'sc-invite') {
     const inv = parseScInvite($('#sc-invite').value);
     if (!inv) return toast('Paste the whole invite link your friend sent.', { error: true });
@@ -1353,6 +1342,76 @@ listen('group://link', async () => {
   if (link) handleInvite(link);
 });
 
+
+
+// ---------------------------------------------------------------- SoundCloud settings (two modes)
+async function setSoundcloudMode(mode) {
+  if (mode === 'web') {
+    const ok = await confirmDialog(
+      'Use SoundCloud website mode?',
+      `Tempo will talk to SoundCloud the way the soundcloud.com website does, using your own SoundCloud login. No API keys needed.<br><br>
+       <b>This is against SoundCloud's API terms.</b> It can stop working whenever SoundCloud changes their website, and SoundCloud could act on accounts that use it. You can switch back any time.`,
+      { ok: 'Use website mode' }
+    );
+    if (!ok) return renderSettings();
+  }
+  await saveSettings({ soundcloudMode: mode });
+  await refreshServices();
+  renderSettings();
+  if (mode === 'web' && !state.sc.connected && (await confirmDialog('Sign in to SoundCloud?', 'A SoundCloud window opens. Sign in there (email and password works best); it closes by itself when you’re done.', { ok: 'Sign in' }))) {
+    try {
+      await api.soundcloud.login();
+      await refreshServices();
+      toast('Signed in to SoundCloud');
+    } catch (e) {
+      toast(e.message, { error: true });
+    }
+    renderSettings();
+  }
+}
+function scOfficialSettings(s) {
+  return `
+      ${s.soundcloudRelayKey
+        ? `<p>You have SoundCloud through an invite from <b>${esc(hostOf(s.soundcloudRelayUrl))}</b>: search and play anything, no keys needed. Connect your account to see your own likes and playlists.</p>`
+        : state.sc.connected
+        ? `<p>Connected with your own SoundCloud app.</p>`
+        : `<p>Got a SoundCloud invite link from a friend? Paste it here. You'll be able to search, play and sign in to your own account without any keys.</p>
+           <div class="field"><label>Invite link</label><div class="inline-field"><input type="text" id="sc-invite" placeholder="https://…/connect/tk1…" spellcheck="false" /><button class="btn" data-set="sc-invite">Use invite</button></div></div>`}
+      <div class="status-line">${state.sc.connected
+        ? `<span class="status-pill ok">Connected as ${esc(state.sc.name || '')}</span><button class="btn" data-set="sc-logout">Disconnect</button>`
+        : state.sc.canSignIn ? `<button class="btn soundcloud" data-set="sc-login">Connect SoundCloud</button>${state.sc.error ? `<span class="status-pill">${esc(state.sc.error)}</span>` : ''}` : ''}
+        ${s.soundcloudRelayKey ? `<button class="btn" data-set="sc-invite-remove">Remove invite</button>` : ''}</div>
+      <label class="toggle" style="margin-top:14px"><input type="checkbox" id="sc-orig" ${s.preferSoundcloudOriginals ? 'checked' : ''}/> Play the artist’s original file when available</label>
+      <details class="set-more" ${s.soundcloudClientId && !s.soundcloudRelayKey ? 'open' : ''}>
+        <summary>Your own SoundCloud app</summary>
+        <p>Only needed if you have your own SoundCloud API app (SoundCloud requires Artist Pro). Register it at <a data-href="https://soundcloud.com/you/apps">soundcloud.com/you/apps</a> and add this Redirect URI. Streams are AAC 160 kbps; when an artist enables downloads, Tempo plays their original file, often lossless WAV/FLAC.</p>
+        <div class="field"><label>Redirect URI</label><div class="copy"><code>${esc(s.redirects.soundcloud)}</code><button class="icon-btn" data-copy="${esc(s.redirects.soundcloud)}">${I.copy}</button></div></div>
+        <div class="field"><label>Client ID</label><input type="text" id="sc-id" value="${esc(s.soundcloudClientId)}" spellcheck="false" /></div>
+        <div class="field"><label>Client Secret</label><input type="password" id="sc-secret" value="${esc(s.soundcloudClientSecret)}" spellcheck="false" /></div>
+      </details>
+      <details class="set-more">
+        <summary>Share SoundCloud with friends</summary>
+        <p>For relay owners. Gives a friend SoundCloud in Tempo through your relay (Settings → Listen together) without sharing your keys. Your relay needs <code>SOUNDCLOUD_CLIENT_ID</code>, <code>SOUNDCLOUD_CLIENT_SECRET</code> and <code>ADMIN_KEY</code> set (see the README). To cancel an invite later, add its id to <code>REVOKED_KEYS</code> on the relay.</p>
+        <div class="field"><label>Relay admin key</label><input type="password" id="relay-admin" value="${esc(s.relayAdminKey)}" placeholder="The ADMIN_KEY you set on your relay" spellcheck="false" /></div>
+        <div class="field"><label>Friend's name</label><div class="inline-field"><input type="text" id="inv-name" placeholder="e.g. Sam" /><button class="btn" data-set="sc-create-invite">Create invite</button></div></div>
+        <div id="inv-out"></div>
+      </details>
+`;
+}
+
+function scWebSettings(s) {
+  return `
+      <p>Sign in on SoundCloud's own page; Tempo keeps the login in Windows Credential Manager and renews it quietly when it expires. Streams are AAC (160 kbps when your account gets it). Copy-protected label releases are marked and only play on soundcloud.com.</p>
+      <div class="status-line">${state.sc.connected
+        ? `<span class="status-pill ok">Signed in as ${esc(state.sc.name || '')}</span><button class="btn" data-set="sc-logout">Sign out</button>`
+        : `<button class="btn soundcloud" data-set="sc-login">Sign in with SoundCloud</button>${state.sc.error ? `<span class="status-pill">${esc(state.sc.error)}</span>` : ''}`}</div>
+      <label class="toggle" style="margin-top:14px"><input type="checkbox" id="sc-orig" ${s.preferSoundcloudOriginals ? 'checked' : ''}/> Offer the artist’s original file when available</label>
+      <details class="set-more">
+        <summary>Paste a sign-in token instead</summary>
+        <p>If the sign-in window doesn't work: sign in at soundcloud.com in your browser, press F12, open <b>Application → Cookies → https://soundcloud.com</b>, and copy the value of <code>oauth_token</code>. Treat it like a password.</p>
+        <div class="field"><label>oauth_token</label><div class="inline-field"><input type="password" id="sc-web-token" spellcheck="false" /><button class="btn" data-set="sc-web-token">Use token</button></div></div>
+      </details>`;
+}
 
 // ---------------------------------------------------------------- SoundCloud invites
 const hostOf = (u) => {

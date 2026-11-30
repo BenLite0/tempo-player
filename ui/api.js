@@ -59,7 +59,8 @@ export const api = {
     saveOriginal: (track) => invoke('sc_save_original', { track }),
     useInvite: (relay, key) => invoke('sc_relay_set', { relay, key }),
     removeInvite: () => invoke('sc_relay_clear'),
-    createInvite: (name) => invoke('sc_create_invite', { name })
+    createInvite: (name) => invoke('sc_create_invite', { name }),
+    useWebToken: (token) => invoke('sc_web_token', { token })
   },
 
   mixes: {

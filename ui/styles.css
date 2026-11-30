@@ -356,3 +356,4 @@ body.guest #btn-play, body.guest #seek { opacity: .35; pointer-events: none; }
 .set-more summary:hover { color: var(--text); }
 .set-more > p { margin-top: 10px; }
 .set-more code { font-family: var(--mono); font-size: 12px; background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+.set-divider { height: 1px; background: var(--line); margin: 14px 0 12px; }
