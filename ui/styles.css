@@ -54,8 +54,6 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
   padding: 18px 12px 12px;
   min-height: 0;
 }
-body.darwin .sidebar { padding-top: 40px; -webkit-app-region: drag; }
-body.darwin .sidebar > * { -webkit-app-region: no-drag; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 19px; letter-spacing: -.2px; padding: 0 8px 16px; color: var(--accent); }
 .brand span { color: var(--text); }
 .brand-mark { width: 26px; height: 26px; }

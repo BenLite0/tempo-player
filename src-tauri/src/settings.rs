@@ -90,7 +90,20 @@ pub fn write_atomic(path: &Path, data: Vec<u8>) -> Result<(), String> {
     }
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    // Settings can hold API secrets: owner-only on macOS/Linux (Windows profiles are per-user already).
+    restrict_permissions(&tmp);
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// Makes one of Tempo's own folders private to the user on macOS/Linux.
+pub fn restrict_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

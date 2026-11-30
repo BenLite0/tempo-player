@@ -1163,7 +1163,8 @@ function goBack() {
   requestAnimationFrame(() => ($('#content').scrollTop = prev.scroll || 0));
 }
 document.addEventListener('keydown', (e) => {
-  if (e.altKey && e.key === 'ArrowLeft') {
+  if (e.target.matches?.('input, textarea')) return; // Option+← jumps by word on macOS
+  if ((e.altKey && e.key === 'ArrowLeft') || (e.metaKey && e.key === '[')) {
     e.preventDefault();
     goBack();
   }

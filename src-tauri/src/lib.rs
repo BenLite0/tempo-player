@@ -47,9 +47,21 @@ fn data_dir<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<std::path::P
     }
 }
 
+/// WebKitGTK's DMA-BUF renderer shows a blank window on many NVIDIA setups; the fallback renderer
+/// works everywhere. Only applied on NVIDIA and only if the user hasn't chosen a value.
+#[cfg(target_os = "linux")]
+fn linux_webkit_workarounds() {
+    const VAR: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
+    if std::env::var_os(VAR).is_none() && std::path::Path::new("/proc/driver/nvidia").exists() {
+        std::env::set_var(VAR, "1");
+    }
+}
+
 pub fn run() {
     // Before any window exists, so the embedded browser profile also goes into the portable folder.
     portable::init();
+    #[cfg(target_os = "linux")]
+    linux_webkit_workarounds();
     tauri::Builder::default()
         // Must be first: a second launch (e.g. clicking an invite link while Tempo is open)
         // forwards its arguments here and exits; the deep-link plugin picks the URL out of them.
@@ -78,6 +90,10 @@ pub fn run() {
             };
             std::fs::create_dir_all(&data_dir)?;
             std::fs::create_dir_all(&cache_dir)?;
+            std::fs::create_dir_all(&config_dir)?;
+            for dir in [&data_dir, &cache_dir, &config_dir] {
+                settings::restrict_dir(dir);
+            }
             portable::relocate(&data_dir);
             let default_library = portable::library_dir().unwrap_or_else(|| {
                 paths

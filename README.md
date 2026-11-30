@@ -214,5 +214,7 @@ render.yaml             One-click relay deploy
 - **Spotify** needs Premium (owner and listeners), and the Spotify app open on a device unless you use in-app playback. It can't be bit-perfect *through Tempo*, because the Spotify app does the decoding.
 - **Listen together** matches local files by title and artist. Unusual titles, or a different version of a song, can occasionally match wrong.
 - The macOS and Linux builds are compiled and packaged automatically but haven't been tried on a real Mac or Linux desktop yet.
+- **macOS:** because the app is only ad-hoc signed, macOS may ask once after each update whether Tempo can use its saved logins in the Keychain. Click **Always Allow**. Bit-perfect playback leaves the output device at the last lossless track's sample rate; other apps are unaffected apart from macOS resampling them.
+- **Linux:** logins go in the Secret Service keyring (GNOME Keyring, KWallet). Without one running, they're kept in a file only your user can read. If the AppImage opens a blank window or fails with an EGL error on a very new distro, use the `.deb` or `.rpm`, which use your system's own WebKitGTK.
 - The Windows exclusive-mode backend sits behind the `exclusive` cargo feature. If it ever fails to build after a dependency update, set `default = []` under `[features]` in `src-tauri/Cargo.toml` to fall back to shared mode with high-quality resampling.
 - No gapless playback between tracks yet.
