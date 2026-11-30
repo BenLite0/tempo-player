@@ -253,6 +253,20 @@ pub async fn sp_play(
     spotify::play(&state, device_id, uris, position_ms).await
 }
 #[tauri::command]
+pub async fn sp_play_context(
+    state: State<'_, AppState>,
+    device_id: Option<String>,
+    context_uri: String,
+    shuffle: bool,
+    offset: Option<u64>,
+) -> R<()> {
+    spotify::play_context(&state, device_id, context_uri, shuffle, offset).await
+}
+#[tauri::command]
+pub async fn sp_skip(state: State<'_, AppState>, forward: bool, device_id: Option<String>) -> R<()> {
+    spotify::skip(&state, forward, device_id).await
+}
+#[tauri::command]
 pub async fn sp_resume(state: State<'_, AppState>, device_id: Option<String>) -> R<()> {
     spotify::resume(&state, device_id).await
 }

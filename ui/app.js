@@ -122,7 +122,7 @@ function renderNav() {
   ];
   const spItems = sp.connected
     ? [navItem({ view: { type: 'sp-liked' }, icon: I.heart, label: 'Liked Songs' }),
-       ...sp.playlists.map((p) => navItem({ view: { type: 'sp-pl', id: p.id, name: p.name, artwork: p.artwork }, label: p.name, count: p.count, sub: true }))]
+       ...sp.playlists.map((p) => navItem({ view: { type: 'sp-pl', id: p.id, name: p.name, artwork: p.artwork, uri: p.uri, readable: p.readable !== false, count: p.count, owner: p.owner }, label: p.name, count: p.count, sub: true }))]
     : [`<button class="nav-item connect" data-action="sp-connect">Connect Spotify</button>`];
   const scItems = sc.connected
     ? [navItem({ view: { type: 'sc-likes' }, icon: I.heart, label: 'Likes' }),
@@ -185,7 +185,17 @@ const VIEWS = {
     empty: `<div class="empty">${I.wave}<h3>No lossless files yet</h3><p>Import FLAC, ALAC, WAV or AIFF files to see them here.</p></div>`
   }),
   'sp-liked': () => ({ kicker: 'Spotify', title: 'Liked Songs', icon: I.heart, tint: 'spotify', sub: 'Plays through Spotify Connect', load: (c) => api.spotify.saved(c) }),
-  'sp-pl': (v) => ({ kicker: 'Spotify playlist', title: v.name, art: v.artwork, tint: 'spotify', sub: 'Plays through Spotify Connect', load: (c) => api.spotify.playlist(v.id, c) }),
+  'sp-pl': (v) => v.readable === false
+    ? {
+        kicker: 'Spotify playlist', title: v.name, art: v.artwork, tint: 'spotify', noMixAll: true, filter: false, playLabel: 'Play on Spotify',
+        sub: `${v.owner ? `By ${v.owner} · ` : ''}${v.count != null ? `${v.count} songs · ` : ''}Plays as a whole on Spotify`,
+        static: () => [],
+        empty: `<div class="empty">${I.list}<h3>Spotify doesn't let Tempo see the songs in this playlist</h3>
+          <p>Since 2026, Spotify only shares the song list of playlists you own or collaborate on with apps like Tempo.<br>
+          You can still press <b>Play on Spotify</b> or <b>Shuffle</b> above: Spotify plays it and Tempo follows along, including in Listen together.</p>
+          <p>To add its songs to a mix or the queue, make it yours: in the Spotify app, open the playlist, then <b>⋯ → Add to other playlist → New playlist</b>.<br>The copy appears here with all its songs.</p></div>`
+      }
+    : { kicker: 'Spotify playlist', title: v.name, art: v.artwork, tint: 'spotify', sub: 'Plays through Spotify Connect', load: (c) => api.spotify.playlist(v.id, c) },
   'sc-likes': () => ({ kicker: 'SoundCloud', title: 'Likes', icon: I.heart, tint: 'soundcloud', sub: 'Originals are used when the artist allows downloads', load: (c) => api.soundcloud.likes(c) }),
   'sc-mine': () => ({ kicker: 'SoundCloud', title: 'My uploads', icon: I.upload, tint: 'soundcloud', load: (c) => api.soundcloud.mine(c) }),
   'sc-pl': (v) => ({ kicker: 'SoundCloud playlist', title: v.name, art: v.artwork, tint: 'soundcloud', load: (c) => api.soundcloud.playlist(v.id, c) }),
@@ -211,14 +221,14 @@ function go(view) {
   renderList(VIEWS[view.type](view));
 }
 
-function header({ kicker, title, sub, icon, art, actions = '', filter = true }) {
+function header({ kicker, title, sub, icon, art, actions = '', filter = true, playLabel = 'Play' }) {
   return `<div class="vh-art" style="background-image:${cssUrl(art)}">${art ? '' : icon || ''}</div>
     <div class="vh-text">
       <div class="vh-kicker">${esc(kicker)}</div>
       <div class="vh-title">${esc(title)}</div>
       <div class="vh-sub">${esc(sub || '')}</div>
       <div class="vh-actions">
-        <button class="btn primary" data-list="play">${I.play}Play</button>
+        <button class="btn primary" data-list="play">${I.play}${esc(playLabel)}</button>
         <button class="btn" data-list="shuffle">${I.shuffle}Shuffle</button>
         ${actions}
         ${filter ? `<input class="filter" id="filter" placeholder="Filter" value="${esc(state.filter)}" />` : ''}
@@ -228,7 +238,7 @@ function header({ kicker, title, sub, icon, art, actions = '', filter = true }) 
 
 async function renderList(def) {
   const token = ++state.viewToken;
-  if (!def.isMix) def.actions = (def.actions || '') + `<button class="btn" data-action="mix-add-all">${I.mixAdd}Add all to mix</button>`;
+  if (!def.isMix && !def.noMixAll) def.actions = (def.actions || '') + `<button class="btn" data-action="mix-add-all">${I.mixAdd}Add all to mix</button>`;
   $('#content').className = 'content' + (def.tint ? ` tint-${def.tint}` : '');
   $('#view-header').innerHTML = header(def);
   state.loader = def.load || null;
@@ -389,6 +399,9 @@ $('#view-header').addEventListener('click', (e) => {
   const b = e.target.closest('[data-list]');
   if (!b) return;
   if (group.role === 'guest') return toast('The host controls playback. Press + on a song to add it to their queue.', { ms: 3500 });
+  if (state.view.type === 'sp-pl' && state.view.readable === false) {
+    return player.playSpotifyContext(state.view, b.dataset.list === 'shuffle');
+  }
   const list = visibleTracks().filter(isPlayable);
   if (!list.length) return;
   if (b.dataset.list === 'shuffle' && !player.shuffle) player.toggleShuffle();

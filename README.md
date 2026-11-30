@@ -54,6 +54,10 @@ Premium is required either way: Spotify only allows playback control and in-app 
 
 Tokens are stored in Windows Credential Manager.
 
+### Playlists you follow
+
+Spotify only lets apps like Tempo see the songs in playlists **you own or collaborate on**. Playlists you follow (someone else's, or Spotify's own like Discover Weekly) show **Play on Spotify** and **Shuffle** instead of a song list: Spotify plays the playlist and Tempo follows along (now playing, skip, seek, Listen together). To use their songs in a mix, copy the playlist in the Spotify app (**⋯ → Add to other playlist → New playlist**); the copy is yours, so Tempo can list it.
+
 ## Connecting SoundCloud
 
 Only **one** SoundCloud app is needed for you and all your friends. SoundCloud only issues API keys to **Artist Pro** accounts, so you make it once and friends never need keys:

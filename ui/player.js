@@ -21,6 +21,8 @@ export class Player extends EventTarget {
     // 'app' = a Spotify Connect device such as the Spotify app; 'tempo' = Tempo's own in-app player
     this.spotifyMode = 'app';
     this.inApp = null; // InAppSpotify
+    // Playing a whole Spotify playlist that Tempo can't list ({ uri, name }); Spotify owns the order.
+    this.context = null;
     this.spotifyDeviceName = '';
     this._token = 0;
     this._errors = 0;
@@ -155,6 +157,7 @@ export class Player extends EventTarget {
   // ---------- transport ----------
   async playAt(i, opts = {}) {
     if (i < 0 || i >= this.queue.length) return;
+    this.context = null;
     this._pendingSeek = opts.startSecFn ? { fn: opts.startSecFn, paused: !!opts.paused } : null;
     this.index = i;
     const t = this.queue[i];
@@ -223,6 +226,10 @@ export class Player extends EventTarget {
       return;
     }
     if (!this.queue.length) return;
+    if (this.context && this._sp?.context) {
+      if (auto) return; // Spotify moves through the playlist on its own
+      return api.spotify.skip(true, this._sp.deviceId).then(() => this._spPoll(500)).catch((e) => this._error(e.message));
+    }
     if (auto && this.repeat === 'one') return this.playAt(this.index);
     let i = this.index + 1;
     if (i >= this.queue.length) {
@@ -237,6 +244,9 @@ export class Player extends EventTarget {
 
   prev() {
     if (this.locked) return;
+    if (this.context && this._sp?.context && this.position <= 3) {
+      return api.spotify.skip(false, this._sp.deviceId).then(() => this._spPoll(500)).catch((e) => this._error(e.message));
+    }
     if (this.position > 3) return this.seek(0);
     return this.playAt(Math.max(0, this.index - 1));
   }
@@ -293,18 +303,8 @@ export class Player extends EventTarget {
 
   // ---------- Spotify Connect ----------
   async _playSpotify(t, token, startSecFn, paused) {
-    let dev;
-    if (this.spotifyMode === 'tempo' && this.inApp) {
-      const id = await this.inApp.enable(this.volume);
-      if (token !== this._token) return;
-      if (!id) throw new Error(this.inApp.error || 'Spotify’s in-app player isn’t available.');
-      dev = { id, name: 'Tempo (in-app)' };
-    } else {
-      const devices = await api.spotify.devices();
-      if (token !== this._token) return;
-      dev = devices.find((d) => d.id === this.spotifyDeviceId) || devices.find((d) => d.active) || devices[0];
-      if (!dev) throw new Error('No Spotify device found. Open the Spotify app (Audio quality → Lossless), or switch Settings → Spotify playback to “Play inside Tempo”.');
-    }
+    const dev = await this._spotifyDevice();
+    if (token !== this._token) return;
     this.mode = 'spotify';
     this.spotifyDeviceName = dev.name;
     // Spotify takes a moment to start; aim a little ahead so we land in sync.
@@ -322,6 +322,84 @@ export class Player extends EventTarget {
     this._spPoll(1200);
   }
 
+  async _spotifyDevice() {
+    if (this.spotifyMode === 'tempo' && this.inApp) {
+      const id = await this.inApp.enable(this.volume);
+      if (!id) throw new Error(this.inApp.error || 'Spotify’s in-app player isn’t available.');
+      return { id, name: 'Tempo (in-app)' };
+    }
+    const devices = await api.spotify.devices();
+    const dev = devices.find((d) => d.id === this.spotifyDeviceId) || devices.find((d) => d.active) || devices[0];
+    if (!dev) throw new Error('No Spotify device found. Open the Spotify app (Audio quality → Lossless), or switch Settings → Spotify playback to “Play inside Tempo”.');
+    return dev;
+  }
+
+  /**
+   * Plays a whole Spotify playlist that Tempo isn't allowed to list. Spotify decides the order;
+   * Tempo follows along (now playing, seek, next/previous, group listening).
+   */
+  async playSpotifyContext({ uri, name, artwork, count }, shuffle = false) {
+    if (this.locked) return;
+    const token = ++this._token;
+    if (this.mode === 'engine') await api.engine.stop().catch(() => {});
+    this._pendingSeek = null;
+    this.loading = true;
+    this.context = { uri, name };
+    this.queue = [{ id: `ctx:${uri}`, source: 'spotify', uri: '', title: name, artist: 'Starting on Spotify…', album: '', durationMs: 0, artwork: artwork || '' }];
+    this.index = 0;
+    this._emit('queue');
+    this._emit('track');
+    try {
+      const dev = await this._spotifyDevice();
+      if (token !== this._token) return;
+      this.mode = 'spotify';
+      this.spotifyDeviceName = dev.name;
+      const offset = shuffle && count > 1 ? Math.floor(Math.random() * count) : null;
+      await api.spotify.playContext(dev.id, uri, shuffle, offset);
+      if (token !== this._token) return;
+      this._sp = { deviceId: dev.id, uri: null, context: uri, saw: false, last: 0, misses: 0 };
+      this._setClock(0);
+      this._setPlaying(true);
+      if (this._inAppActive()) this.inApp.setVolume(this.volume);
+      else api.spotify.volume(this.volume * 100, dev.id).catch(() => {});
+      this._spPoll(900);
+    } catch (e) {
+      if (token === this._token) {
+        this.context = null;
+        this._fail(e.message);
+      }
+    } finally {
+      if (token === this._token) {
+        this.loading = false;
+        this._emit('track');
+      }
+    }
+  }
+
+  /** In playlist-context mode, apply what Spotify reports is playing now. */
+  _onContextState(sp, st) {
+    if (!st || !st.track) {
+      if (sp.saw) this._setPlaying(false);
+      return;
+    }
+    if (st.contextUri && st.contextUri !== sp.context && sp.saw) {
+      // Something else was started from the Spotify app; stop following.
+      this.context = null;
+      this._setPlaying(false);
+      return;
+    }
+    sp.saw = true;
+    if (st.uri !== sp.uri) {
+      sp.uri = st.uri;
+      this.queue[0] = { ...st.track, fromPlaylist: this.context?.name };
+      this.duration = (st.track.durationMs || 0) / 1000;
+      this._emit('queue');
+      this._emit('track');
+    }
+    this._setClock(st.progressMs / 1000);
+    this._setPlaying(st.isPlaying);
+  }
+
   _spPoll(delay) {
     clearTimeout(this._spTimer);
     this._spTimer = setTimeout(async () => {
@@ -330,7 +408,9 @@ export class Player extends EventTarget {
       try {
         const st = await api.spotify.state();
         if (sp !== this._sp) return;
-        if (st && st.uri === sp.uri) {
+        if (sp.context) {
+          this._onContextState(sp, st);
+        } else if (st && st.uri === sp.uri) {
           const nearEnd = sp.last >= (st.durationMs || this.duration * 1000) - 2500;
           if (sp.saw && !st.isPlaying && (st.progressMs === 0 || nearEnd)) return this.next(true);
           sp.saw = true;

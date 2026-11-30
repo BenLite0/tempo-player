@@ -46,6 +46,11 @@ pub struct Playlist {
     pub name: String,
     pub count: Option<u64>,
     pub artwork: String,
+    pub uri: String,
+    pub owner: String,
+    /// You own it or collaborate on it. Since February 2026 Spotify only lets Development Mode apps
+    /// read the songs of these; others can still be played as a whole.
+    pub readable: bool,
 }
 
 #[derive(Serialize)]
@@ -174,6 +179,11 @@ async fn api(
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if !(200..300).contains(&status) {
             let msg = v["error"]["message"].as_str().unwrap_or("request failed").to_string();
+            if path.contains("/items") && status == 403 {
+                return Err("Spotify only lets apps like Tempo see the songs in playlists you own or collaborate on. \
+                            You can still play this one as a whole."
+                    .into());
+            }
             if path.starts_with("/me/player") && status == 404 {
                 return Err("No active Spotify device. Open the Spotify app and choose it under Output.".into());
             }
@@ -262,6 +272,8 @@ pub async fn saved(st: &AppState, cursor: Option<Value>) -> Result<Page<Track>, 
 }
 
 pub async fn playlists(st: &AppState) -> Result<Vec<Playlist>, String> {
+    let me = api(st, reqwest::Method::GET, "/me", &[], None).await?;
+    let my_id = me["id"].as_str().unwrap_or_default().to_string();
     let mut out = vec![];
     let mut offset = 0u64;
     loop {
@@ -283,6 +295,10 @@ pub async fn playlists(st: &AppState) -> Result<Vec<Playlist>, String> {
                 // `tracks` was renamed to `items` in 2026; accept both
                 count: p["items"]["total"].as_u64().or(p["tracks"]["total"].as_u64()),
                 artwork: p["images"][0]["url"].as_str().unwrap_or_default().to_string(),
+                uri: p["uri"].as_str().unwrap_or_default().to_string(),
+                owner: p["owner"]["display_name"].as_str().or(p["owner"]["id"].as_str()).unwrap_or_default().to_string(),
+                readable: p["collaborative"].as_bool().unwrap_or(false)
+                    || (!my_id.is_empty() && p["owner"]["id"].as_str() == Some(my_id.as_str())),
             });
         }
         if v["next"].is_null() {
@@ -352,6 +368,32 @@ pub async fn play(
     let body = json!({ "uris": uris, "position_ms": position_ms.unwrap_or(0) });
     api(st, reqwest::Method::PUT, "/me/player/play", &dev(&device_id), Some(body)).await.map(|_| ())
 }
+/// Plays a whole playlist/album on Spotify (used for playlists whose songs Tempo can't read).
+pub async fn play_context(
+    st: &AppState,
+    device_id: Option<String>,
+    context_uri: String,
+    shuffle: bool,
+    offset: Option<u64>,
+) -> Result<(), String> {
+    if !context_uri.starts_with("spotify:") {
+        return Err("Not a Spotify playlist".into());
+    }
+    let mut body = json!({ "context_uri": context_uri });
+    if let Some(o) = offset {
+        body["offset"] = json!({ "position": o });
+    }
+    api(st, reqwest::Method::PUT, "/me/player/play", &dev(&device_id), Some(body)).await?;
+    let mut q = dev(&device_id);
+    q.push(("state", shuffle.to_string()));
+    // Best effort: the device may need a moment before it accepts shuffle.
+    let _ = api(st, reqwest::Method::PUT, "/me/player/shuffle", &q, None).await;
+    Ok(())
+}
+pub async fn skip(st: &AppState, forward: bool, device_id: Option<String>) -> Result<(), String> {
+    let path = if forward { "/me/player/next" } else { "/me/player/previous" };
+    api(st, reqwest::Method::POST, path, &dev(&device_id), None).await.map(|_| ())
+}
 pub async fn resume(st: &AppState, device_id: Option<String>) -> Result<(), String> {
     api(st, reqwest::Method::PUT, "/me/player/play", &dev(&device_id), None).await.map(|_| ())
 }
@@ -379,6 +421,8 @@ pub async fn state(st: &AppState) -> Result<Value, String> {
         "progressMs": v["progress_ms"],
         "uri": v["item"]["uri"],
         "durationMs": v["item"]["duration_ms"],
+        "contextUri": v["context"]["uri"],
+        "track": norm_track(&v["item"]),
         "deviceId": v["device"]["id"],
         "deviceName": v["device"]["name"],
     }))

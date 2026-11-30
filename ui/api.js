@@ -38,6 +38,8 @@ export const api = {
     devices: () => invoke('sp_devices'),
     play: (deviceId, uris, positionMs = 0) => invoke('sp_play', { deviceId, uris, positionMs }),
     resume: (deviceId) => invoke('sp_resume', { deviceId }),
+    playContext: (deviceId, contextUri, shuffle, offset) => invoke('sp_play_context', { deviceId, contextUri, shuffle, offset }),
+    skip: (forward, deviceId) => invoke('sp_skip', { forward, deviceId }),
     pause: (deviceId) => invoke('sp_pause', { deviceId }),
     seek: (ms, deviceId) => invoke('sp_seek', { ms: Math.max(0, Math.round(ms)), deviceId }),
     volume: (percent, deviceId) => invoke('sp_volume', { percent: Math.round(percent), deviceId }),

@@ -139,6 +139,8 @@ pub fn run() {
             commands::sp_devices,
             commands::sp_play,
             commands::sp_resume,
+            commands::sp_play_context,
+            commands::sp_skip,
             commands::sp_pause,
             commands::sp_seek,
             commands::sp_volume,
