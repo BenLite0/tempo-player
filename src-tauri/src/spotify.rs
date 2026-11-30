@@ -151,9 +151,11 @@ async fn api(
     query: &[(&str, String)],
     body: Option<Value>,
 ) -> Result<Value, String> {
-    for attempt in 0..2 {
+    let mut query: Vec<(&str, String)> = query.to_vec();
+    let mut shrunk = false;
+    for attempt in 0..3 {
         let mut req =
-            st.http.request(method.clone(), format!("{API}{path}")).bearer_auth(access_token(st).await?).query(query);
+            st.http.request(method.clone(), format!("{API}{path}")).bearer_auth(access_token(st).await?).query(&query);
         req = match &body {
             Some(b) => req.json(b),
             None if method != reqwest::Method::GET => req.header("Content-Length", "0"),
@@ -182,6 +184,17 @@ async fn api(
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if !(200..300).contains(&status) {
             let msg = v["error"]["message"].as_str().unwrap_or("request failed").to_string();
+            // Spotify keeps lowering page sizes for apps like Tempo (often unannounced, e.g. artist
+            // albums went from 50 to 10 in 2026). Retry once with 10; callers page by what came back.
+            if status == 400 && !shrunk && msg.to_ascii_lowercase().contains("invalid limit") {
+                if let Some(l) = query.iter_mut().find(|(k, _)| *k == "limit") {
+                    if l.1.parse::<u32>().is_ok_and(|n| n > 10) {
+                        l.1 = "10".into();
+                        shrunk = true;
+                        continue;
+                    }
+                }
+            }
             if path.contains("/items") && status == 403 {
                 return Err("Spotify only lets apps like Tempo see the songs in playlists you own or collaborate on. \
                             You can still play this one as a whole."
@@ -259,22 +272,28 @@ pub async fn artist(st: &AppState, id: &str) -> Result<Value, String> {
     let a = api(st, reqwest::Method::GET, &format!("/artists/{}", enc(id)), &[], None).await?;
     let name = a["name"].as_str().unwrap_or_default().to_string();
 
-    let mut albums = vec![];
+    // Spotify allows at most 10 per page here (since Feb 2026); fetch up to 100 releases.
+    let mut albums: Vec<Value> = vec![];
     let mut offset = 0u64;
-    while offset < 200 {
+    for _ in 0..10 {
         let v = api(
             st,
             reqwest::Method::GET,
             &format!("/artists/{}/albums", enc(id)),
-            &[("include_groups", "album,single,compilation".into()), ("limit", "50".into()), ("offset", offset.to_string())],
+            &[("include_groups", "album,single,compilation".into()), ("limit", "10".into()), ("offset", offset.to_string())],
             None,
         )
         .await?;
-        albums.extend(v["items"].as_array().into_iter().flatten().filter_map(album_card));
-        if v["next"].is_null() {
+        let items = v["items"].as_array().cloned().unwrap_or_default();
+        for a in items.iter().filter_map(album_card) {
+            if !albums.iter().any(|x| x["id"] == a["id"]) {
+                albums.push(a);
+            }
+        }
+        if v["next"].is_null() || items.is_empty() {
             break;
         }
-        offset += 50;
+        offset += items.len() as u64;
     }
 
     let mut popular: Vec<Track> = vec![];
@@ -376,6 +395,11 @@ pub async fn sdk_token(st: &AppState) -> Result<String, String> {
     access_token(st).await
 }
 
+/// How many items a page returned (at least 1, so paging always moves forward).
+fn count(items: &Value) -> u64 {
+    items.as_array().map(|a| a.len() as u64).unwrap_or(0).max(1)
+}
+
 fn offset_of(cursor: Option<Value>) -> u64 {
     cursor.and_then(|c| c.as_u64()).unwrap_or(0)
 }
@@ -387,7 +411,7 @@ pub async fn saved(st: &AppState, cursor: Option<Value>) -> Result<Page<Track>, 
             .await?;
     Ok(Page {
         tracks: v["items"].as_array().into_iter().flatten().filter_map(|i| norm_track(&i["track"])).collect(),
-        next: (!v["next"].is_null()).then(|| json!(offset + 50)),
+        next: (!v["next"].is_null()).then(|| json!(offset + count(&v["items"]))),
     })
 }
 
@@ -424,7 +448,7 @@ pub async fn playlists(st: &AppState) -> Result<Vec<Playlist>, String> {
         if v["next"].is_null() {
             break;
         }
-        offset += 50;
+        offset += count(&v["items"]);
     }
     Ok(out)
 }
@@ -441,7 +465,7 @@ pub async fn playlist(st: &AppState, id: &str, cursor: Option<Value>) -> Result<
             .flatten()
             .filter_map(|i| norm_track(if i["item"].is_object() { &i["item"] } else { &i["track"] }))
             .collect(),
-        next: (!v["next"].is_null()).then(|| json!(offset + 50)),
+        next: (!v["next"].is_null()).then(|| json!(offset + count(&v["items"]))),
     })
 }
 
@@ -457,7 +481,7 @@ pub async fn search(st: &AppState, q: &str, cursor: Option<Value>) -> Result<Pag
     .await?;
     Ok(Page {
         tracks: v["tracks"]["items"].as_array().into_iter().flatten().filter_map(norm_track).collect(),
-        next: (!v["tracks"]["next"].is_null()).then(|| json!(offset + 10)),
+        next: (!v["tracks"]["next"].is_null()).then(|| json!(offset + count(&v["tracks"]["items"]))),
     })
 }
 
