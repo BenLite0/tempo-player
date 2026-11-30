@@ -176,6 +176,9 @@ pub fn open(
     bit_perfect: bool,
     volume: f32,
 ) -> Result<Output, String> {
+    // Linux has no rate-switching or exclusive path here: the device opens at the source rate if it can.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = bit_perfect;
     #[cfg(all(windows, feature = "exclusive"))]
     if bit_perfect {
         match super::wasapi_excl::open(device_name, src_rate, src_ch, src_bits, volume) {

@@ -1,6 +1,8 @@
 //! f32 -> little-endian PCM encoding for exclusive-mode output (std-only, unit-tested).
 //! Decoded samples are k / 2^(bits-1); scaling back by the same power of two is exact for every
 //! integer source up to 24 bits, so the DAC receives the file's original sample values.
+// Only the Windows exclusive-mode backend uses this; the tests run everywhere.
+#![cfg_attr(not(all(windows, feature = "exclusive")), allow(dead_code))]
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Enc {

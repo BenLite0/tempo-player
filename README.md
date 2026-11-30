@@ -1,19 +1,42 @@
 # Tempo
 
-A Windows desktop music player, written in Rust, that puts **Spotify**, **SoundCloud** and **your own music files** into one library and one queue. You can build **mixes** that combine all three and shuffle across them, and use **Listen together** to send friends a link that keeps everyone's playback in sync.
+A desktop music player for Windows, macOS and Linux, written in Rust, that puts **Spotify**, **SoundCloud** and **your own music files** into one library and one queue. You can build **mixes** that combine all three and shuffle across them, and use **Listen together** to send friends a link that keeps everyone's playback in sync.
 
 Built with [Tauri 2](https://tauri.app): a Rust backend with a lightweight web UI. The installer is about 10 MB.
 
-## Getting the installer
+## Downloads
 
-Every push to `main` builds the installer on GitHub Actions:
+Every push to `main` builds all three platforms on GitHub Actions. Open the repo's **Actions** tab, click the latest **Build** run, and download from **Artifacts**:
 
-1. Open the repo's **Actions** tab, then click the latest **Build** run.
-2. Under **Artifacts**, download **Tempo-Windows**. It contains `Tempo_x.y.z_x64-setup.exe` (recommended), an `.msi`, and `Tempo_x.y.z_x64_portable.zip` (no install, see below).
+| Artifact | Files | Use |
+|---|---|---|
+| **Tempo-Windows** | `Tempo_x.y.z_x64-setup.exe` | Installer (recommended). `.msi` is the same app for MSI deployments. |
+| | `Tempo_x.y.z_x64_portable.zip` | No install, see [Portable version](#portable-version). |
+| **Tempo-macOS** | `Tempo_x.y.z_universal.dmg` | Open, drag Tempo to Applications. One app for Apple Silicon and Intel, macOS 11+. |
+| | `Tempo_x.y.z_universal_macOS.zip` | The same app zipped, if you'd rather not use the disk image. |
+| **Tempo-Linux** | `Tempo_x.y.z_amd64.AppImage` | Runs on most distros without installing: `chmod +x` it, then run it. |
+| | `Tempo_x.y.z_amd64.deb` | Debian, Ubuntu, Mint, Pop!_OS: `sudo apt install ./Tempo_*.deb` |
+| | `Tempo-x.y.z-1.x86_64.rpm` | Fedora, openSUSE: `sudo dnf install ./Tempo-*.rpm` |
 
-To publish a proper release, push a version tag (`git tag v0.1.0 && git push --tags`) or publish a release on GitHub. The installers and the portable zip are attached to the release automatically.
+To publish a proper release, push a version tag (`git tag v0.1.0 && git push --tags`) or publish a release on GitHub. Every file above is attached to the release automatically.
 
-> Windows SmartScreen may warn that the installer is from an unknown publisher, because it isn't code-signed. Click **More info → Run anyway**.
+None of the builds are code-signed yet, so each system warns the first time:
+
+- **Windows:** SmartScreen says the publisher is unknown. Click **More info → Run anyway**.
+- **macOS:** "Apple could not verify Tempo is free of malware." Click **Done**, then open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to Tempo. (Or in Terminal: `xattr -dr com.apple.quarantine /Applications/Tempo.app`.) Removing the warning for good needs an Apple Developer account ($99/year) to notarize the app.
+- **Linux:** no warning. For the AppImage, some distros need `libfuse2` (`sudo apt install libfuse2`).
+
+### What differs between platforms
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| Bit-perfect lossless | WASAPI exclusive | Switches the device to each track's sample rate | Native rate; choose a `hw:` device for a mixer-free path |
+| Spotify: use the Spotify app | ✓ | ✓ | ✓ |
+| Spotify: play inside Tempo | ✓ | Experimental | Not available (no Widevine in WebKitGTK) |
+| Logins stored in | Credential Manager | Keychain | Secret Service keyring (GNOME Keyring, KWallet) |
+| Portable version | ✓ | Not needed: the app is self-contained | AppImage |
+
+Everything else, including SoundCloud, mixes, local files, autoplay and Listen together, works the same on all three, and people on different systems can listen together.
 
 ## Portable version
 
@@ -79,11 +102,11 @@ If you'd rather share one app, the owner can add up to 5 friends' Spotify emails
 
 **Spotify playback** (Settings → Spotify):
 - **Use the Spotify app**: lossless. Keep the Spotify desktop app open with **Audio quality → Lossless**. Any Spotify Connect device (phone, speaker) works too; pick it from the speaker menu in the player bar.
-- **Play inside Tempo**: no Spotify app needed; Spotify's web quality. It relies on the Widevine DRM that ships with Windows' WebView2 (Edge). Spotify doesn't officially list desktop apps as supported, so if your PC can't play protected audio, Tempo tells you and you can switch back. If you connected Spotify with an older version of Tempo, reconnect once to grant the extra permission.
+- **Play inside Tempo**: no Spotify app needed; Spotify's web quality. It relies on the Widevine DRM that ships with Windows' WebView2 (Edge). On macOS it's experimental (it depends on what Apple's WebKit allows), and on Linux it isn't offered. Spotify doesn't officially list desktop apps as supported, so if your PC can't play protected audio, Tempo tells you and you can switch back. If you connected Spotify with an older version of Tempo, reconnect once to grant the extra permission.
 
 Premium is required either way: Spotify only allows playback control and in-app playback for Premium accounts.
 
-Tokens are stored in Windows Credential Manager.
+Tokens are stored in the system's password store: Credential Manager on Windows, Keychain on macOS, the Secret Service keyring on Linux. (If no keyring is running on Linux, they go in a file only your user can read.)
 
 ### Playlists you follow
 
@@ -111,7 +134,7 @@ In a **Listen together** session, everyone can play and search SoundCloud throug
 **Settings → SoundCloud → How Tempo connects → Website mode** lets anyone use SoundCloud in Tempo with just their SoundCloud login: no keys, no invite, no relay. Tempo then talks to SoundCloud the way the soundcloud.com website does:
 
 - it uses the website's own public Client ID, read from soundcloud.com's script files (and re-read automatically when SoundCloud changes it);
-- **Sign in with SoundCloud** opens SoundCloud's normal sign-in page in a Tempo window. You sign in there; Tempo saves the site's login in Windows Credential Manager and renews it quietly when it expires. If the window doesn't work, you can paste the `oauth_token` cookie from soundcloud.com instead.
+- **Sign in with SoundCloud** opens SoundCloud's normal sign-in page in a Tempo window. You sign in there; Tempo saves the site's login in the system's password store and renews it quietly when it expires. If the window doesn't work, you can paste the `oauth_token` cookie from soundcloud.com instead.
 - You get your likes, uploads, playlists (including SoundCloud's mixes made for you) and search. Streams are AAC (160 kbps when your account gets it); copy-protected label releases are marked and only play on soundcloud.com; Go+ previews are marked.
 
 **Be aware:** this is against SoundCloud's API terms. It can stop working whenever SoundCloud changes their website, and SoundCloud could act on accounts that use it. Each person chooses it for themselves; it's off unless turned on. Streams are never saved. The approach follows [Cumulus](https://github.com/Pvff13/cumulus) (MIT), a SoundCloud player that works this way.
@@ -148,16 +171,20 @@ You have two options:
 
 The free Render tier sleeps after 15 minutes of inactivity, so the first connection of the day takes about a minute. Any host that runs Docker also works: `docker build -t tempo-relay relay/ && docker run -p 8080:8080 tempo-relay` (put HTTPS in front of it). Invite links look like `https://your-relay/join/K7Q2MX`. That page opens Tempo through a `tempo://` link, or offers the download if your friend doesn't have it yet.
 
-**B. This computer (no server).** Tempo runs the relay itself on port 43118, and lends guests the SoundCloud keys from your Settings the same way. The link works for people on your Wi-Fi. For friends elsewhere, forward TCP port 43118 on your router to your PC and replace the local IP in the link with your public IP. Windows Firewall asks for permission the first time.
+**B. This computer (no server).** Tempo runs the relay itself on port 43118, and lends guests the SoundCloud keys from your Settings the same way. The link works for people on your Wi-Fi. For friends elsewhere, forward TCP port 43118 on your router to your PC and replace the local IP in the link with your public IP. Windows Firewall (or the macOS firewall, if it's on) asks for permission the first time.
 
 ## Build from source
 
-Prerequisites: [Rust](https://rustup.rs) (stable, 1.90+), Node.js 18+ (only for the Tauri CLI), and the Microsoft C++ Build Tools.
+Prerequisites: [Rust](https://rustup.rs) (stable, 1.90+), Node.js 18+ (only for the Tauri CLI), plus per platform:
+
+- **Windows:** the Microsoft C++ Build Tools.
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`). For a universal app: `rustup target add aarch64-apple-darwin x86_64-apple-darwin` and `npm run build -- --target universal-apple-darwin`.
+- **Linux (Debian/Ubuntu):** `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libasound2-dev libdbus-1-dev pkg-config build-essential file`
 
 ```bash
 npm install
 npm run dev      # run in development
-npm run build    # installer → src-tauri/target/release/bundle/{nsis,msi}/
+npm run build    # packages for this OS → src-tauri/target/release/bundle/
 ```
 
 Tests: `cd src-tauri && cargo test` (audio PCM encoding, HLS parsing, mixes, portable paths and encrypted logins) and `cd relay && cargo test` (session routing).
@@ -184,7 +211,8 @@ render.yaml             One-click relay deploy
 
 ## Known limitations
 
-- **Spotify** needs Premium (owner and listeners) and the Spotify app open on a device. It can't be bit-perfect *through Tempo*, because the Spotify app does the decoding.
+- **Spotify** needs Premium (owner and listeners), and the Spotify app open on a device unless you use in-app playback. It can't be bit-perfect *through Tempo*, because the Spotify app does the decoding.
 - **Listen together** matches local files by title and artist. Unusual titles, or a different version of a song, can occasionally match wrong.
+- The macOS and Linux builds are compiled and packaged automatically but haven't been tried on a real Mac or Linux desktop yet.
 - The Windows exclusive-mode backend sits behind the `exclusive` cargo feature. If it ever fails to build after a dependency update, set `default = []` under `[features]` in `src-tauri/Cargo.toml` to fall back to shared mode with high-quality resampling.
 - No gapless playback between tracks yet.
