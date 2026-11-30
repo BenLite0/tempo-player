@@ -6,6 +6,7 @@ mod library;
 mod mixes;
 mod scweb;
 mod oauth;
+mod portable;
 mod settings;
 mod soundcloud;
 mod spotify;
@@ -20,7 +21,7 @@ use tauri_plugin_deep_link::DeepLinkExt;
 /// Serves extracted cover art: `cover://localhost/<file>` (http://cover.localhost/<file> on Windows).
 fn cover_protocol<R: Runtime>(ctx: UriSchemeContext<'_, R>, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let not_found = || Response::builder().status(404).body(Cow::Borrowed(&[][..])).unwrap();
-    let Ok(dir) = ctx.app_handle().path().app_data_dir() else { return not_found() };
+    let Ok(dir) = data_dir(ctx.app_handle()) else { return not_found() };
     let name = util::percent_decode(req.uri().path().trim_start_matches('/'));
     // basename only: no path traversal
     let Some(file) = std::path::Path::new(&name).file_name() else { return not_found() };
@@ -38,7 +39,17 @@ fn cover_protocol<R: Runtime>(ctx: UriSchemeContext<'_, R>, req: Request<Vec<u8>
     }
 }
 
+/// Where settings, the library list, mixes and cover art live: beside the exe in portable mode.
+fn data_dir<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<std::path::PathBuf> {
+    match portable::data_dir() {
+        Some(d) => Ok(d),
+        None => app.path().app_data_dir(),
+    }
+}
+
 pub fn run() {
+    // Before any window exists, so the embedded browser profile also goes into the portable folder.
+    portable::init();
     tauri::Builder::default()
         // Must be first: a second launch (e.g. clicking an invite link while Tempo is open)
         // forwards its arguments here and exits; the deep-link plugin picks the URL out of them.
@@ -60,18 +71,24 @@ pub fn run() {
         .register_uri_scheme_protocol("cover", cover_protocol)
         .setup(|app| {
             let paths = app.path();
-            let data_dir = paths.app_data_dir()?;
-            let config_dir = paths.app_config_dir()?;
-            let cache_dir = paths.app_cache_dir()?;
+            let data_dir = data_dir(app.handle())?;
+            let (config_dir, cache_dir) = match (portable::data_dir(), portable::cache_dir()) {
+                (Some(d), Some(c)) => (d, c),
+                _ => (paths.app_config_dir()?, paths.app_cache_dir()?),
+            };
             std::fs::create_dir_all(&data_dir)?;
             std::fs::create_dir_all(&cache_dir)?;
-            let music = paths
-                .audio_dir()
-                .or_else(|_| paths.home_dir().map(|h| h.join("Music")))
-                .unwrap_or_else(|_| data_dir.clone());
+            portable::relocate(&data_dir);
+            let default_library = portable::library_dir().unwrap_or_else(|| {
+                paths
+                    .audio_dir()
+                    .or_else(|_| paths.home_dir().map(|h| h.join("Music")))
+                    .unwrap_or_else(|_| data_dir.clone())
+                    .join("Tempo")
+            });
 
             let settings_path = config_dir.join("settings.json");
-            let settings = settings::Settings::load(&settings_path, music.join("Tempo"));
+            let settings = settings::Settings::load(&settings_path, default_library);
             let _ = std::fs::create_dir_all(&settings.library_dir);
 
             let engine = audio::Engine::new(
@@ -91,7 +108,11 @@ pub fn run() {
                 http_noredirect,
                 settings,
                 settings_path,
-                settings::TokenStore::new(data_dir.clone()),
+                if portable::root().is_some() {
+                    settings::TokenStore::portable(data_dir.clone())
+                } else {
+                    settings::TokenStore::new(data_dir.clone())
+                },
                 library::Library::open(&data_dir),
                 mixes::Mixes::open(&data_dir),
                 engine,
@@ -103,7 +124,8 @@ pub fn run() {
             // tempo://join?... invite links
             #[cfg(any(windows, target_os = "linux"))]
             {
-                // The installer registers the scheme; this also covers portable/dev builds.
+                // The installer registers the scheme; this also covers portable/dev builds (a portable
+                // copy points tempo:// links at itself until the installed app runs again).
                 let _ = app.deep_link().register_all();
             }
             let handle = app.handle().clone();

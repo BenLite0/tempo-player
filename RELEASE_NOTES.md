@@ -4,6 +4,8 @@ The first release of **Tempo**: one Windows player for Spotify, SoundCloud and y
 
 Download **`Tempo_0.1.0_x64-setup.exe`** below and run it. It installs just for you, with no admin password needed. Windows may say "Windows protected your PC" because the app isn't code-signed; click **More info → Run anyway**. (The `.msi` is the same app for people who prefer MSI installers.)
 
+**No install?** Download **`Tempo_0.1.0_x64_portable.zip`**, unzip it anywhere (a USB stick works) and run `TempoPlayer.exe`. It keeps its settings, library and encrypted logins in a `TempoData` folder beside it.
+
 Then open **Settings** to connect your accounts. The README has the details.
 
 ## What's in 0.1.0

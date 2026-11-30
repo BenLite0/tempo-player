@@ -58,7 +58,13 @@ pub struct Library {
 }
 
 pub fn track_id(path: &Path) -> String {
-    format!("lf:{}", &hex(&Sha256::digest(path.to_string_lossy().as_bytes()))[..24])
+    // In portable mode, files inside the portable folder are identified by their relative path, so
+    // mixes keep working when the folder moves to another drive letter.
+    let key = match crate::portable::relative(path) {
+        Some(rel) => format!("portable:{rel}"),
+        None => path.to_string_lossy().into_owned(),
+    };
+    format!("lf:{}", &hex(&Sha256::digest(key.as_bytes()))[..24])
 }
 
 fn is_audio(p: &Path) -> bool {

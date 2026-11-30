@@ -9,11 +9,24 @@ Built with [Tauri 2](https://tauri.app): a Rust backend with a lightweight web U
 Every push to `main` builds the installer on GitHub Actions:
 
 1. Open the repo's **Actions** tab, then click the latest **Build** run.
-2. Under **Artifacts**, download **Tempo-Windows**. It contains `Tempo_x.y.z_x64-setup.exe` (recommended) and an `.msi`.
+2. Under **Artifacts**, download **Tempo-Windows**. It contains `Tempo_x.y.z_x64-setup.exe` (recommended), an `.msi`, and `Tempo_x.y.z_x64_portable.zip` (no install, see below).
 
-To publish a proper release, push a version tag (`git tag v0.1.0 && git push --tags`). The installers are attached to a GitHub Release automatically.
+To publish a proper release, push a version tag (`git tag v0.1.0 && git push --tags`) or publish a release on GitHub. The installers and the portable zip are attached to the release automatically.
 
 > Windows SmartScreen may warn that the installer is from an unknown publisher, because it isn't code-signed. Click **More info → Run anyway**.
+
+## Portable version
+
+`Tempo_x.y.z_x64_portable.zip` runs without installing. Unzip it anywhere (a USB stick works) and run `TempoPlayer.exe`.
+
+The zip includes a file named `portable` next to the exe. When that file is there, Tempo keeps everything in a `TempoData` folder beside the exe instead of the user profile: settings, library list, mixes, cover art, cache, the embedded browser's profile (in-app Spotify, SoundCloud sign-in) and a `Library` folder for imported music. Logins are kept in `TempoData\data\login-*.bin`, encrypted with Windows DPAPI. They never touch the Windows Credential Manager.
+
+- **Moving it:** if the folder lands on a different drive letter or path, Tempo updates the saved library, watched folders and mixes on the next start. Tracks inside the portable folder keep the same identity, so mixes stay intact.
+- **Another PC or Windows account:** everything comes along except the logins. DPAPI ties them to the account that saved them, so you just sign in again. This is deliberate: a copied folder can't be used to get into your accounts.
+- **Outside the folder:** Tempo still registers itself for `tempo://` invite links, which then open the copy that ran most recently.
+- Delete the `portable` file to switch that copy to normal per-user storage. Only one copy of Tempo runs at a time.
+
+Any build turns portable when you put an empty `portable` file next to `TempoPlayer.exe`, including the one in `src-tauri/target/release`.
 
 ## Browsing artists and albums
 
@@ -147,7 +160,7 @@ npm run dev      # run in development
 npm run build    # installer → src-tauri/target/release/bundle/{nsis,msi}/
 ```
 
-Tests: `cd src-tauri && cargo test` (audio PCM encoding, HLS parsing, mixes) and `cd relay && cargo test` (session routing).
+Tests: `cd src-tauri && cargo test` (audio PCM encoding, HLS parsing, mixes, portable paths and encrypted logins) and `cd relay && cargo test` (session routing).
 
 ## Project layout
 
@@ -163,6 +176,8 @@ src-tauri/src/
   mixes.rs              Cross-service playlists
   group.rs              tempo:// invite links, in-app relay
   library.rs            Local library: scanning, tags, cover art
+  portable.rs           Portable mode: TempoData folder, moved-folder fix-up, DPAPI-encrypted logins
+packaging/              Readme shipped in the portable zip
 relay/                  Listen together relay (axum WebSockets): standalone binary + library
 render.yaml             One-click relay deploy
 ```

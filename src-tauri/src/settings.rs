@@ -112,20 +112,37 @@ pub fn now_ms() -> u64 {
 /// Falls back to a file in the app data dir if no credential store is available (e.g. headless Linux).
 pub struct TokenStore {
     fallback_dir: PathBuf,
+    /// Portable mode: never touch the Windows Credential Manager; keep logins in encrypted files
+    /// in the portable folder instead.
+    sealed: bool,
 }
 
 const KEYRING_SERVICE: &str = "app.tempo.player";
 
 impl TokenStore {
     pub fn new(fallback_dir: PathBuf) -> Self {
-        Self { fallback_dir }
+        Self { fallback_dir, sealed: false }
+    }
+
+    pub fn portable(dir: PathBuf) -> Self {
+        Self { fallback_dir: dir, sealed: true }
     }
 
     fn fallback_file(&self, service: &str) -> PathBuf {
         self.fallback_dir.join(format!("token-{service}.json"))
     }
 
+    fn sealed_file(&self, service: &str) -> PathBuf {
+        self.fallback_dir.join(format!("login-{service}.bin"))
+    }
+
     pub fn get(&self, service: &str) -> Option<Token> {
+        if self.sealed {
+            // Unreadable (e.g. copied from another PC or Windows account) means signed out.
+            let sealed = std::fs::read(self.sealed_file(service)).ok()?;
+            let plain = crate::portable::unprotect(&sealed)?;
+            return serde_json::from_slice(&plain).ok();
+        }
         if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, service) {
             if let Ok(s) = entry.get_password() {
                 if let Ok(t) = serde_json::from_str(&s) {
@@ -137,6 +154,23 @@ impl TokenStore {
     }
 
     pub fn set(&self, service: &str, token: Option<&Token>) {
+        if self.sealed {
+            let file = self.sealed_file(service);
+            let sealed = token
+                .and_then(|t| serde_json::to_vec(t).ok())
+                .and_then(|json| crate::portable::protect(&json));
+            match sealed {
+                Some(bytes) => {
+                    let _ = write_atomic(&file, bytes);
+                    restrict_permissions(&file);
+                }
+                // Signing out, or encryption unavailable: never leave a login in the clear.
+                None => {
+                    let _ = std::fs::remove_file(&file);
+                }
+            }
+            return;
+        }
         let entry = keyring::Entry::new(KEYRING_SERVICE, service).ok();
         match token {
             Some(t) => {
@@ -166,3 +200,40 @@ fn restrict_permissions(p: &Path) {
 }
 #[cfg(not(unix))]
 fn restrict_permissions(_p: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_token_store_round_trips_and_is_not_plaintext() {
+        let dir = std::env::temp_dir().join(format!("tempo-tokens-{}-{}", std::process::id(), now_ms()));
+        let store = TokenStore::portable(dir.clone());
+        assert!(store.get("spotify").is_none());
+        let t = Token {
+            access_token: "secret-access".into(),
+            refresh_token: Some("secret-refresh".into()),
+            expires_at: 42,
+            scope: Some("streaming".into()),
+        };
+        store.set("spotify", Some(&t));
+        let raw = std::fs::read(dir.join("login-spotify.bin")).expect("file written");
+        if cfg!(windows) {
+            assert!(!String::from_utf8_lossy(&raw).contains("secret-refresh"));
+        }
+        let back = store.get("spotify").expect("read back");
+        assert_eq!(back.access_token, "secret-access");
+        assert_eq!(back.refresh_token.as_deref(), Some("secret-refresh"));
+        assert_eq!(back.expires_at, 42);
+
+        // A corrupt file reads as signed out rather than erroring.
+        std::fs::write(dir.join("login-spotify.bin"), b"garbage").unwrap();
+        if cfg!(windows) {
+            assert!(store.get("spotify").is_none());
+        }
+
+        store.set("spotify", None);
+        assert!(!dir.join("login-spotify.bin").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
