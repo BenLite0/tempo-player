@@ -40,6 +40,8 @@ pub struct Track {
     pub original_playable: bool,
     pub quality: String,
     pub link: String,
+    /// The uploader, for opening their page (`soundcloud:users:<id>`).
+    pub artist_id: String,
 }
 
 #[derive(Serialize)]
@@ -366,7 +368,79 @@ pub(crate) fn norm_track(t: &Value) -> Option<Track> {
         original_format: fmt,
         quality: "AAC 160 kbps".into(),
         link: t["permalink_url"].as_str().unwrap_or_default().to_string(),
+        artist_id: user_urn(&t["user"]),
     })
+}
+
+pub(crate) fn user_urn(u: &Value) -> String {
+    match (u["urn"].as_str(), u["id"].as_u64()) {
+        (Some(urn), _) => urn.to_string(),
+        (None, Some(id)) => format!("soundcloud:users:{id}"),
+        _ => String::new(),
+    }
+}
+
+pub(crate) fn big_art(u: Option<&str>) -> String {
+    u.unwrap_or_default().replace("-large", "-t500x500")
+}
+
+/// A SoundCloud profile, in the shape the artist page uses.
+pub(crate) fn profile(u: &Value) -> Value {
+    json!({
+        "id": user_urn(u),
+        "name": u["username"],
+        "fullName": u["full_name"],
+        "artwork": big_art(u["avatar_url"].as_str()),
+        "followers": u["followers_count"],
+        "tracks": u["track_count"],
+        "city": u["city"],
+        "description": u["description"],
+        "link": u["permalink_url"],
+    })
+}
+
+/// A playlist/album card for artist pages. `id` is always a playlist urn.
+pub(crate) fn playlist_card(p: &Value) -> Option<Value> {
+    let id = match (p["urn"].as_str(), p["id"].as_u64()) {
+        (Some(u), _) => u.to_string(),
+        (None, Some(n)) => format!("soundcloud:playlists:{n}"),
+        _ => return None,
+    };
+    let kind = p["playlist_type"].as_str().or(p["set_type"].as_str()).unwrap_or("");
+    let is_album = p["is_album"].as_bool().unwrap_or(false) || matches!(kind.to_ascii_lowercase().as_str(), "album" | "ep" | "single" | "compilation");
+    Some(json!({
+        "id": id,
+        "name": p["title"],
+        "artwork": big_art(p["artwork_url"].as_str()),
+        "count": p["track_count"],
+        "type": if is_album { "album" } else { "playlist" },
+        "year": p["release_date"].as_str().or(p["created_at"].as_str()).unwrap_or_default().get(..4).unwrap_or_default(),
+    }))
+}
+
+/// An artist's page: profile, plus their albums and playlists.
+pub async fn artist(st: &AppState, urn: &str) -> Result<Value, String> {
+    if crate::scweb::active(st) {
+        return crate::scweb::artist(st, urn).await;
+    }
+    let u = get(st, &format!("/users/{urn}"), &[]).await?;
+    let lists = get(
+        st,
+        &format!("/users/{urn}/playlists"),
+        &[("limit", "50".into()), ("linked_partitioning", "true".into()), ("show_tracks", "false".into())],
+    )
+    .await
+    .unwrap_or(Value::Null);
+    let cards: Vec<Value> = lists["collection"].as_array().into_iter().flatten().filter_map(playlist_card).collect();
+    Ok(json!({ "profile": profile(&u), "lists": cards, "popular": [] }))
+}
+
+/// An artist's uploads, newest first.
+pub async fn artist_tracks(st: &AppState, urn: &str, cursor: Option<Value>) -> Result<Page, String> {
+    if crate::scweb::active(st) {
+        return crate::scweb::artist_tracks(st, urn, cursor).await;
+    }
+    paged(st, &format!("/users/{urn}/tracks"), cursor, &[("access", "playable,preview".into())]).await
 }
 
 fn page(v: Value) -> Page {

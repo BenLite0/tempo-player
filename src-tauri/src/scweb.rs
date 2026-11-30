@@ -467,6 +467,27 @@ pub async fn playlist(st: &AppState, id: &str, cursor: Option<Value>) -> Result<
     Ok(Page { tracks, next })
 }
 
+pub async fn artist(st: &AppState, urn: &str) -> Result<Value, String> {
+    let id = numeric_id(urn)?;
+    let u = get(st, &format!("/users/{id}")).await?;
+    let mut lists = vec![];
+    for path in [format!("/users/{id}/albums?limit=50"), format!("/users/{id}/playlists_without_albums?limit=50")] {
+        if let Ok(v) = get(st, &path).await {
+            lists.extend(v["collection"].as_array().into_iter().flatten().filter_map(crate::soundcloud::playlist_card));
+        }
+    }
+    let popular: Vec<Track> = get(st, &format!("/users/{id}/toptracks?limit=10"))
+        .await
+        .map(|v| page_of(&v, None).tracks)
+        .unwrap_or_default();
+    Ok(json!({ "profile": crate::soundcloud::profile(&u), "lists": lists, "popular": popular }))
+}
+
+pub async fn artist_tracks(st: &AppState, urn: &str, cursor: Option<Value>) -> Result<Page, String> {
+    let id = numeric_id(urn)?;
+    paged(st, format!("/users/{id}/tracks?limit=50"), cursor).await
+}
+
 fn numeric_id(urn: &str) -> Result<u64, String> {
     urn.rsplit(':').next().and_then(|s| s.parse().ok()).ok_or_else(|| "Unknown SoundCloud track".to_string())
 }

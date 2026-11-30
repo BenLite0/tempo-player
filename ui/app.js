@@ -154,7 +154,7 @@ document.addEventListener('click', (e) => {
   const nav = e.target.closest('[data-view]');
   if (nav && (nav.closest('.sidebar'))) {
     const v = nav.dataset.view === 'settings' ? { type: 'settings' } : JSON.parse(nav.dataset.view);
-    return go(v);
+    return go(v, { fresh: true });
   }
   const act = e.target.closest('[data-action]');
   if (act) {
@@ -204,6 +204,104 @@ const VIEWS = {
   'sc-likes': () => ({ kicker: 'SoundCloud', title: 'Likes', icon: I.heart, tint: 'soundcloud', sub: 'Originals are used when the artist allows downloads', load: (c) => api.soundcloud.likes(c) }),
   'sc-mine': () => ({ kicker: 'SoundCloud', title: 'My uploads', icon: I.upload, tint: 'soundcloud', load: (c) => api.soundcloud.mine(c) }),
   'sc-pl': (v) => ({ kicker: 'SoundCloud playlist', title: v.name, art: v.artwork, tint: 'soundcloud', load: (c) => api.soundcloud.playlist(v.id, c) }),
+  'sp-artist': (v) => {
+    let data = null;
+    const def = {
+      kicker: 'Spotify artist', title: v.name || 'Artist', tint: 'spotify', round: true, refreshHeader: true, filter: false,
+      sub: 'Popular songs',
+      load: async () => {
+        data = await api.spotify.artist(v.id);
+        Object.assign(def, {
+          title: data.name, art: data.artwork,
+          sub: [(data.genres || []).slice(0, 3).join(', '), 'Popular songs'].filter(Boolean).join(' · ')
+        });
+        return { tracks: data.popular, next: null };
+      },
+      empty: `<div class="empty">${I.list}<h3>No popular songs found</h3><p>Spotify's search didn't return songs for this artist; their releases are below.</p></div>`,
+      extra: () => {
+        if (!data) return '';
+        const by = (type) => data.albums.filter((a) => a.type === type);
+        return cardGrid('Albums', by('album'), 'sp-album') + cardGrid('Singles and EPs', by('single'), 'sp-album') + cardGrid('Compilations', by('compilation'), 'sp-album');
+      }
+    };
+    return def;
+  },
+  'sp-album': (v) => {
+    const def = {
+      kicker: v.kind === 'single' ? 'Single' : 'Album', title: v.name || 'Album', art: v.artwork, tint: 'spotify', refreshHeader: true,
+      load: async (cursor) => {
+        const r = await api.spotify.album(v.id, cursor);
+        if (!cursor && r.album) {
+          const a = r.album;
+          Object.assign(def, {
+            kicker: a.type === 'single' ? 'Single' : a.type === 'compilation' ? 'Compilation' : 'Album',
+            title: a.name, art: a.artwork,
+            subHtml: [r.artists.map((x) => `<a class="link" data-artist-sp="${esc(x.id)}" data-name="${esc(x.name)}">${esc(x.name)}</a>`).join(', '), esc(a.year), a.count ? `${a.count} songs` : ''].filter(Boolean).join(' · ')
+          });
+        }
+        return { tracks: r.tracks, next: r.next };
+      }
+    };
+    return def;
+  },
+  'sc-artist': (v) => {
+    let data = null;
+    const popular = v.tab === 'popular';
+    const def = {
+      kicker: 'SoundCloud artist', title: v.name || 'Artist', tint: 'soundcloud', round: true, refreshHeader: true,
+      load: async (cursor) => {
+        if (!cursor) {
+          data = await api.soundcloud.artist(v.id);
+          const p = data.profile;
+          const tabs = data.popular?.length
+            ? `<button class="btn${popular ? '' : ' on'}" data-tab="latest">Latest</button><button class="btn${popular ? ' on' : ''}" data-tab="popular">Popular</button>`
+            : '';
+          Object.assign(def, {
+            title: p.name, art: p.artwork,
+            sub: [p.fullName && p.fullName !== p.name ? p.fullName : '', p.city, p.followers != null ? `${Number(p.followers).toLocaleString()} followers` : ''].filter(Boolean).join(' · '),
+            actions: tabs + (def.actions || '')
+          });
+          if (popular) return { tracks: data.popular, next: null };
+        }
+        return api.soundcloud.artistTracks(v.id, cursor);
+      },
+      extra: () => {
+        if (!data) return '';
+        return cardGrid('Albums', data.lists.filter((x) => x.type === 'album'), 'sc-pl') + cardGrid('Playlists', data.lists.filter((x) => x.type !== 'album'), 'sc-pl');
+      }
+    };
+    return def;
+  },
+  'local-artist': (v) => {
+    const mine = () => state.local.filter((t) => splitArtists(t.artist).some((a) => a.toLowerCase() === v.name.toLowerCase()));
+    return {
+      kicker: 'Artist in your music', title: v.name, icon: I.disc, tint: 'local',
+      sub: `${mine().length} songs`,
+      static: mine,
+      extra: () => {
+        const albums = new Map();
+        for (const t of mine()) if (t.album && !albums.has(t.album)) albums.set(t.album, { id: t.album, name: t.album, artwork: t.artwork, artist: v.name });
+        return cardGrid('Albums', [...albums.values()], 'local-album');
+      }
+    };
+  },
+  'local-album': (v) => {
+    // Same album name, in the folder(s) where this artist's copy lives: keeps compilations whole
+    // without mixing two different artists' "Greatest Hits".
+    const dir = (p) => String(p || '').replace(/[\\/][^\\/]*$/, '');
+    const mine = () => {
+      const named = state.local.filter((t) => t.album === v.name);
+      const byArtist = (t) => v.artist && splitArtists(t.artist).some((a) => a.toLowerCase() === v.artist.toLowerCase());
+      const dirs = new Set(named.filter(byArtist).map((t) => dir(t.path)));
+      return (dirs.size ? named.filter((t) => dirs.has(dir(t.path))) : named)
+        .sort((a, b) => (a.disc || 0) - (b.disc || 0) || (a.trackNo || 0) - (b.trackNo || 0));
+    };
+    return {
+      kicker: 'Album in your music', title: v.name, art: mine()[0]?.artwork, icon: I.disc, tint: 'local',
+      subHtml: [v.artist ? `<a class="link" data-artist-local="${esc(v.artist)}">${esc(v.artist)}</a>` : '', `${mine().length} songs`].filter(Boolean).join(' · '),
+      static: mine
+    };
+  },
   mix: (v) => {
     const m = state.mixes.find((x) => x.id === v.id);
     const parts = m ? [m.spotify && `${m.spotify} Spotify`, m.soundcloud && `${m.soundcloud} SoundCloud`, m.local && `${m.local} yours`].filter(Boolean) : [];
@@ -217,21 +315,31 @@ const VIEWS = {
   }
 };
 
-function go(view) {
+const history = [];
+/** Opens a view. Sidebar clicks start fresh; links (artists, albums) can be gone back from. */
+function go(view, { back = false, fresh = false } = {}) {
+  if (fresh) history.length = 0;
+  else if (!back && state.view && JSON.stringify(state.view) !== JSON.stringify(view)) {
+    history.push({ view: state.view, scroll: $('#content').scrollTop });
+    if (history.length > 50) history.shift();
+  }
+  $('#btn-back').hidden = !history.length;
   state.view = view;
   state.filter = '';
+  $('#view-extra').innerHTML = '';
+  if (!back) $('#content').scrollTop = 0;
   renderNav();
   if (view.type === 'settings') return renderSettings();
   if (view.type === 'search') return renderSearch();
   renderList(VIEWS[view.type](view));
 }
 
-function header({ kicker, title, sub, icon, art, actions = '', filter = true, playLabel = 'Play' }) {
-  return `<div class="vh-art" style="background-image:${cssUrl(art)}">${art ? '' : icon || ''}</div>
+function header({ kicker, title, sub, subHtml, icon, art, actions = '', filter = true, playLabel = 'Play', round = false }) {
+  return `<div class="vh-art${round ? ' round' : ''}" style="background-image:${cssUrl(art)}">${art ? '' : icon || ''}</div>
     <div class="vh-text">
       <div class="vh-kicker">${esc(kicker)}</div>
       <div class="vh-title">${esc(title)}</div>
-      <div class="vh-sub">${esc(sub || '')}</div>
+      <div class="vh-sub">${subHtml ?? esc(sub || '')}</div>
       <div class="vh-actions">
         <button class="btn primary" data-list="play">${I.play}${esc(playLabel)}</button>
         <button class="btn" data-list="shuffle">${I.shuffle}Shuffle</button>
@@ -251,6 +359,7 @@ async function renderList(def) {
   if (def.static) {
     state.tracks = def.static();
     drawTracks(def.empty);
+    if (def.extra) $('#view-extra').innerHTML = def.extra();
     return;
   }
   state.tracks = [];
@@ -260,7 +369,9 @@ async function renderList(def) {
     if (token !== state.viewToken) return;
     state.tracks = page.tracks;
     state.next = page.next;
+    if (def.refreshHeader) $('#view-header').innerHTML = header(def);
     drawTracks(def.empty || `<div class="empty">${I.list}<h3>Nothing here</h3></div>`);
+    if (def.extra) $('#view-extra').innerHTML = def.extra();
   } catch (e) {
     if (token !== state.viewToken) return;
     $('#view-body').innerHTML = `<div class="empty"><h3>Couldn't load this</h3><p>${esc(e.message)}</p></div>`;
@@ -310,8 +421,8 @@ function rowHtml(t, i) {
   return `<div class="row${cur ? ' playing' : ''}${isPlayable(t) ? '' : ' disabled'}" data-i="${i}">
     <div class="r-num"><span class="n">${i + 1}</span><button class="icon-btn play-mini" data-row="play">${I.play}</button></div>
     <div class="r-main"><div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
-      <div class="r-text"><div class="r-title">${esc(t.title)}</div><div class="r-artist">${esc(t.artist)}</div></div></div>
-    <div class="r-album">${esc(t.album)}</div>
+      <div class="r-text"><div class="r-title">${esc(t.title)}</div><div class="r-artist">${artistLinks(t)}</div></div></div>
+    <div class="r-album">${albumLink(t)}</div>
     <div class="r-q"><span class="badge src ${t.source}" title="${t.source}"></span>${qualityBadges(t)}</div>
     <div class="r-dur">${fmt((t.durationMs || 0) / 1000)}</div>
     <div class="r-actions">${rowActions(t)}</div>
@@ -355,6 +466,7 @@ $('#view-body').addEventListener('click', guard(async (e) => {
     state.searchChip = chip.dataset.chip;
     return drawSearch();
   }
+  if (openLink(e)) return;
   const row = e.target.closest('.row');
   if (!row) return;
   const list = visibleTracks();
@@ -805,7 +917,7 @@ function renderNowPlaying() {
   const t = player.current;
   $('#np-art').style.backgroundImage = cssUrl(t?.artwork);
   $('#np-title').textContent = t ? t.title : 'Nothing playing';
-  $('#np-artist').textContent = t ? t.artist : 'Pick something from your library';
+  $('#np-artist').innerHTML = t ? artistLinks(t) : 'Pick something from your library';
   if (!t) return void ($('#np-badges').innerHTML = '');
   const label = player.engineStatus?.label || (t.source === 'local' ? t.quality : '');
   $('#np-badges').innerHTML = `<span class="badge src ${t.source}"></span>${label && player.mode === 'engine' ? `<span class="badge ${/lossless|FLAC|ALAC|WAV|AIFF|PCM/i.test(label) ? 'hq' : ''}">${esc(label)}</span>` : ''}${outputBadge()}`;
@@ -882,6 +994,97 @@ pop.addEventListener('change', guard(async (e) => {
 }));
 document.addEventListener('click', (e) => {
   if (!pop.hidden && !e.target.closest('.popover-anchor')) pop.hidden = true;
+});
+
+
+// ---------------------------------------------------------------- artist & album links
+const splitArtists = (s) => String(s || '').split(/\s*(?:,|&|;| feat\.? | ft\.? | x )\s*/i).map((x) => x.trim()).filter(Boolean);
+
+/** The artist line of a track, with each artist clickable on its own service. */
+function artistLinks(t) {
+  if (!t) return '';
+  if (t.source === 'spotify') {
+    const list = t.artists?.length ? t.artists : splitArtists(t.artist).map((name) => ({ name }));
+    return list.map((a) => `<a class="link" data-artist-sp="${esc(a.id || '')}" data-name="${esc(a.name)}">${esc(a.name)}</a>`).join(', ');
+  }
+  if (t.source === 'soundcloud') {
+    return t.artistId ? `<a class="link" data-artist-sc="${esc(t.artistId)}" data-name="${esc(t.artist)}">${esc(t.artist)}</a>` : esc(t.artist);
+  }
+  if (t.source === 'local') {
+    return splitArtists(t.artist).map((a) => `<a class="link" data-artist-local="${esc(a)}">${esc(a)}</a>`).join(', ') || esc(t.artist);
+  }
+  return esc(t.artist);
+}
+
+function albumLink(t) {
+  if (!t.album) return '';
+  if (t.source === 'spotify' && t.albumId) return `<a class="link" data-album-sp="${esc(t.albumId)}" data-name="${esc(t.album)}" data-art="${esc(t.artwork || '')}">${esc(t.album)}</a>`;
+  if (t.source === 'local') return `<a class="link" data-album-local="${esc(t.album)}" data-artist="${esc(t.albumArtist || splitArtists(t.artist)[0] || '')}">${esc(t.album)}</a>`;
+  return esc(t.album);
+}
+
+function cardGrid(title, items, type) {
+  if (!items?.length) return '';
+  return `<section class="cards"><h3>${esc(title)}</h3><div class="card-grid">${items
+    .map((a) => {
+      const view = { type, id: a.id, name: a.name, artwork: a.artwork, kind: a.type, artist: a.artist };
+      return `<button class="tile" data-open='${esc(JSON.stringify(view))}'>
+        <div class="tile-art" style="background-image:${cssUrl(a.artwork)}">${a.artwork ? '' : I.disc}</div>
+        <div class="tile-title">${esc(a.name)}</div>
+        <div class="tile-sub">${esc([a.year, a.count ? `${a.count} songs` : ''].filter(Boolean).join(' · '))}</div></button>`;
+    })
+    .join('')}</div></section>`;
+}
+
+/** Handles clicks on artist/album links and tiles anywhere. Returns true if it opened something. */
+function openLink(e) {
+  const el = e.target.closest('[data-artist-sp],[data-artist-sc],[data-artist-local],[data-album-sp],[data-album-local],[data-open],[data-tab]');
+  if (!el) return false;
+  e.preventDefault();
+  e.stopPropagation();
+  const d = el.dataset;
+  if (d.tab) return go({ ...state.view, tab: d.tab }, { back: true }), true;
+  if (d.open) return go(JSON.parse(d.open)), true;
+  if (d.artistSc !== undefined) return go({ type: 'sc-artist', id: d.artistSc, name: d.name }), true;
+  if (d.artistLocal !== undefined) return go({ type: 'local-artist', name: d.artistLocal }), true;
+  if (d.albumLocal !== undefined) return go({ type: 'local-album', name: d.albumLocal, artist: d.artist }), true;
+  if (d.albumSp !== undefined) return go({ type: 'sp-album', id: d.albumSp, name: d.name, artwork: d.art }), true;
+  if (d.artistSp !== undefined) {
+    if (d.artistSp) return go({ type: 'sp-artist', id: d.artistSp, name: d.name }), true;
+    findSpotifyArtist(d.name); // older mix entries don't carry the artist's id
+    return true;
+  }
+  return false;
+}
+
+const findSpotifyArtist = guard(async (name) => {
+  const r = await api.spotify.search(`artist:"${name}"`);
+  const hit = r.tracks.flatMap((t) => t.artists || []).find((a) => a.name.toLowerCase() === String(name).toLowerCase());
+  if (!hit) return toast(`Couldn't find ${name} on Spotify`, { error: true });
+  go({ type: 'sp-artist', id: hit.id, name: hit.name });
+});
+
+$('#view-extra').addEventListener('click', openLink);
+$('#view-header').addEventListener('click', openLink, true);
+$('#np-artist').addEventListener('click', openLink);
+$('#btn-back').onclick = () => goBack();
+function goBack() {
+  const prev = history.pop();
+  if (!prev) return;
+  go(prev.view, { back: true });
+  requestAnimationFrame(() => ($('#content').scrollTop = prev.scroll || 0));
+}
+document.addEventListener('keydown', (e) => {
+  if (e.altKey && e.key === 'ArrowLeft') {
+    e.preventDefault();
+    goBack();
+  }
+});
+document.addEventListener('mouseup', (e) => {
+  if (e.button === 3) {
+    e.preventDefault();
+    goBack();
+  }
 });
 
 // ---------------------------------------------------------------- menus & dialogs

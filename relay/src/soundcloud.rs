@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 const API: &str = "https://api.soundcloud.com";
 const AUTH: &str = "https://secure.soundcloud.com/oauth/token";
 /// Query parameters a listener may pass through.
-const ALLOWED_QUERY: &[&str] = &["q", "limit", "offset", "linked_partitioning", "access", "cursor", "page_size"];
+const ALLOWED_QUERY: &[&str] =
+    &["q", "limit", "offset", "linked_partitioning", "access", "cursor", "page_size", "show_tracks"];
 
 struct Token {
     access: String,
@@ -114,6 +115,11 @@ pub fn allowed_path(path: &str) -> Option<&'static str> {
         ["tracks", urn] if urn_ok(urn) => Some("track"),
         ["tracks", urn, "streams"] if urn_ok(urn) => Some("streams"),
         ["tracks", urn, "download"] if urn_ok(urn) => Some("download"),
+        // artist pages
+        ["users", urn] if urn_ok(urn) => Some("user"),
+        ["users", urn, "tracks"] if urn_ok(urn) => Some("search"),
+        ["users", urn, "playlists"] if urn_ok(urn) => Some("search"),
+        ["playlists", urn, "tracks"] if urn_ok(urn) => Some("search"),
         _ => None,
     }
 }
@@ -324,6 +330,9 @@ mod tests {
         assert_eq!(allowed_path("tracks/soundcloud:tracks:123"), Some("track"));
         assert_eq!(allowed_path("me"), None);
         assert_eq!(allowed_path("me/likes/tracks"), None);
+        assert_eq!(allowed_path("users/soundcloud:users:9"), Some("user"));
+        assert_eq!(allowed_path("users/soundcloud:users:9/tracks"), Some("search"));
+        assert_eq!(allowed_path("users/soundcloud:users:9/followings"), None);
         assert_eq!(allowed_path("tracks/../me"), None);
         assert_eq!(allowed_path("tracks/1/comments"), None);
         assert_eq!(allowed_path("playlists/1"), None);

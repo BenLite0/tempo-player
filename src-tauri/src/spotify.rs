@@ -30,6 +30,9 @@ pub struct Track {
     pub artwork: String,
     pub quality: String,
     pub link: String,
+    /// Each credited artist, for opening their page.
+    pub artists: Vec<Value>,
+    pub album_id: String,
 }
 
 #[derive(Serialize)]
@@ -200,9 +203,15 @@ async fn api(
 }
 
 fn norm_track(t: &Value) -> Option<Track> {
+    norm_track_in(t, None)
+}
+
+/// `album`: for album track lists, whose tracks don't carry their album.
+fn norm_track_in(t: &Value, album: Option<&Value>) -> Option<Track> {
     if t["type"].as_str() != Some("track") || t["id"].as_str().is_none() {
         return None; // podcasts, local Spotify files
     }
+    let al = album.unwrap_or(&t["album"]);
     Some(Track {
         id: format!("sp:{}", t["id"].as_str()?),
         source: "spotify",
@@ -212,12 +221,123 @@ fn norm_track(t: &Value) -> Option<Track> {
             .as_array()
             .map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", "))
             .unwrap_or_default(),
-        album: t["album"]["name"].as_str().unwrap_or_default().to_string(),
+        album: al["name"].as_str().unwrap_or_default().to_string(),
         duration_ms: t["duration_ms"].as_u64().unwrap_or(0),
-        artwork: t["album"]["images"][0]["url"].as_str().unwrap_or_default().to_string(),
+        artwork: al["images"][0]["url"].as_str().unwrap_or_default().to_string(),
         quality: "Spotify Connect".into(),
         link: t["external_urls"]["spotify"].as_str().unwrap_or_default().to_string(),
+        artists: t["artists"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| Some(json!({ "id": a["id"].as_str()?, "name": a["name"] })))
+            .collect(),
+        album_id: al["id"].as_str().unwrap_or_default().to_string(),
     })
+}
+
+fn album_card(a: &Value) -> Option<Value> {
+    Some(json!({
+        "id": a["id"].as_str()?,
+        "name": a["name"],
+        "artwork": a["images"][0]["url"].as_str().unwrap_or_default(),
+        "year": a["release_date"].as_str().unwrap_or_default().get(..4).unwrap_or_default(),
+        "type": a["album_type"].as_str().unwrap_or("album"),
+        "artist": a["artists"].as_array().map(|x| x.iter().filter_map(|y| y["name"].as_str()).collect::<Vec<_>>().join(", ")),
+        "count": a["total_tracks"],
+    }))
+}
+
+fn enc(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+/// An artist's page: profile, their albums/singles, and their most popular songs.
+/// (Spotify removed "top tracks" for apps like Tempo in 2026; search ranks by popularity, so the
+/// first results for the artist stand in for it.)
+pub async fn artist(st: &AppState, id: &str) -> Result<Value, String> {
+    let a = api(st, reqwest::Method::GET, &format!("/artists/{}", enc(id)), &[], None).await?;
+    let name = a["name"].as_str().unwrap_or_default().to_string();
+
+    let mut albums = vec![];
+    let mut offset = 0u64;
+    while offset < 200 {
+        let v = api(
+            st,
+            reqwest::Method::GET,
+            &format!("/artists/{}/albums", enc(id)),
+            &[("include_groups", "album,single,compilation".into()), ("limit", "50".into()), ("offset", offset.to_string())],
+            None,
+        )
+        .await?;
+        albums.extend(v["items"].as_array().into_iter().flatten().filter_map(album_card));
+        if v["next"].is_null() {
+            break;
+        }
+        offset += 50;
+    }
+
+    let mut popular: Vec<Track> = vec![];
+    let q = format!("artist:\"{}\"", name.replace('"', ""));
+    for off in [0, 10] {
+        let Ok(v) = api(
+            st,
+            reqwest::Method::GET,
+            "/search",
+            &[("q", q.clone()), ("type", "track".into()), ("limit", "10".into()), ("offset", off.to_string())],
+            None,
+        )
+        .await
+        else {
+            break;
+        };
+        for t in v["tracks"]["items"].as_array().into_iter().flatten() {
+            let theirs = t["artists"].as_array().is_some_and(|x| x.iter().any(|y| y["id"].as_str() == Some(id)));
+            let Some(tr) = norm_track(t).filter(|_| theirs) else { continue };
+            if !popular.iter().any(|p| p.title.eq_ignore_ascii_case(&tr.title)) {
+                popular.push(tr);
+            }
+        }
+    }
+
+    Ok(json!({
+        "id": id,
+        "name": name,
+        "artwork": a["images"][0]["url"].as_str().unwrap_or_default(),
+        "genres": a["genres"],
+        "link": a["external_urls"]["spotify"],
+        "popular": popular,
+        "albums": albums,
+    }))
+}
+
+/// An album (or single/EP): its details and tracks, 50 at a time.
+pub async fn album(st: &AppState, id: &str, cursor: Option<Value>) -> Result<Value, String> {
+    let a = api(st, reqwest::Method::GET, &format!("/albums/{}", enc(id)), &[], None).await?;
+    let offset = offset_of(cursor);
+    let items = if offset == 0 {
+        a["tracks"].clone()
+    } else {
+        api(
+            st,
+            reqwest::Method::GET,
+            &format!("/albums/{}/tracks", enc(id)),
+            &[("limit", "50".into()), ("offset", offset.to_string())],
+            None,
+        )
+        .await?
+    };
+    let got = items["items"].as_array().map(|x| x.len() as u64).unwrap_or(0);
+    let tracks: Vec<Track> =
+        items["items"].as_array().into_iter().flatten().filter_map(|t| norm_track_in(t, Some(&a))).collect();
+    Ok(json!({
+        "tracks": tracks,
+        "next": (!items["next"].is_null()).then(|| json!(offset + got.max(1))),
+        "album": album_card(&a),
+        "artists": a["artists"].as_array().into_iter().flatten()
+            .filter_map(|x| Some(json!({ "id": x["id"].as_str()?, "name": x["name"] }))).collect::<Vec<_>>(),
+        "label": a["copyrights"][0]["text"],
+    }))
 }
 
 pub async fn status(st: &AppState) -> Status {

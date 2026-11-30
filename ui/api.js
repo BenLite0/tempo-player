@@ -44,7 +44,9 @@ export const api = {
     seek: (ms, deviceId) => invoke('sp_seek', { ms: Math.max(0, Math.round(ms)), deviceId }),
     volume: (percent, deviceId) => invoke('sp_volume', { percent: Math.round(percent), deviceId }),
     state: () => invoke('sp_state'),
-    token: () => invoke('sp_token')
+    token: () => invoke('sp_token'),
+    artist: (id) => invoke('sp_artist', { id }),
+    album: (id, cursor) => invoke('sp_album', { id, cursor })
   },
 
   soundcloud: {
@@ -60,7 +62,9 @@ export const api = {
     useInvite: (relay, key) => invoke('sc_relay_set', { relay, key }),
     removeInvite: () => invoke('sc_relay_clear'),
     createInvite: (name) => invoke('sc_create_invite', { name }),
-    useWebToken: (token) => invoke('sc_web_token', { token })
+    useWebToken: (token) => invoke('sc_web_token', { token }),
+    artist: (urn) => invoke('sc_artist', { urn }),
+    artistTracks: (urn, cursor) => invoke('sc_artist_tracks', { urn, cursor })
   },
 
   mixes: {

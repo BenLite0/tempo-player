@@ -15,6 +15,15 @@ To publish a proper release, push a version tag (`git tag v0.1.0 && git push --t
 
 > Windows SmartScreen may warn that the installer is from an unknown publisher, because it isn't code-signed. Click **More info → Run anyway**.
 
+## Browsing artists and albums
+
+Artist and album names are links everywhere: in song lists, on album pages and in the player bar.
+- **Spotify artist:** popular songs plus their albums, singles and compilations. Spotify removed "top tracks" for apps like Tempo in 2026, so Popular comes from Spotify's search, which ranks by popularity. **Spotify album:** every track, playable and mixable.
+- **SoundCloud artist:** their uploads (newest first), albums and playlists; in website mode also a **Popular** tab.
+- **Your music:** an artist's songs and albums from your library, and full album track lists in disc/track order.
+
+**Back** (top left, Alt+← or the mouse's back button) returns to where you were.
+
 ## Quality: what "best available" means for each source
 
 | Source | Best quality available | How Tempo plays it |

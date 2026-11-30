@@ -260,6 +260,22 @@ pub async fn sp_play(
     spotify::play(&state, device_id, uris, position_ms).await
 }
 #[tauri::command]
+pub async fn sp_artist(state: State<'_, AppState>, id: String) -> R<Value> {
+    spotify::artist(&state, &id).await
+}
+#[tauri::command]
+pub async fn sp_album(state: State<'_, AppState>, id: String, cursor: Option<Value>) -> R<Value> {
+    spotify::album(&state, &id, cursor).await
+}
+#[tauri::command]
+pub async fn sc_artist(state: State<'_, AppState>, urn: String) -> R<Value> {
+    soundcloud::artist(&state, &urn).await
+}
+#[tauri::command]
+pub async fn sc_artist_tracks(state: State<'_, AppState>, urn: String, cursor: Option<Value>) -> R<soundcloud::Page> {
+    soundcloud::artist_tracks(&state, &urn, cursor).await
+}
+#[tauri::command]
 pub async fn sp_play_context(
     state: State<'_, AppState>,
     device_id: Option<String>,
