@@ -1,0 +1,84 @@
+// Thin wrapper over Tauri's IPC. Every call returns a Promise; errors reject with a readable string.
+const T = window.__TAURI__;
+const invoke = (cmd, args) => T.core.invoke(cmd, args).catch((e) => {
+  throw new Error(typeof e === 'string' ? e : e?.message || String(e));
+});
+
+export const listen = (event, cb) => T.event.listen(event, (e) => cb(e.payload));
+export const coverUrl = (file) => (file ? T.core.convertFileSrc(file, 'cover') : '');
+
+export const api = {
+  settings: {
+    get: () => invoke('settings_get'),
+    set: (patch) => invoke('settings_set', { patch })
+  },
+  openUrl: (url) => invoke('open_url', { url }),
+  reveal: (path) => invoke('reveal', { path }),
+
+  library: {
+    list: () => invoke('library_list'),
+    importDialog: () => invoke('library_import_dialog'),
+    importPaths: (paths) => invoke('library_import', { paths }),
+    addFolder: () => invoke('library_add_folder'),
+    removeFolder: (dir) => invoke('library_remove_folder', { dir }),
+    remove: (id) => invoke('library_remove', { id }),
+    rescan: () => invoke('library_rescan'),
+    chooseDir: () => invoke('library_choose_dir')
+  },
+
+  spotify: {
+    status: () => invoke('sp_status'),
+    login: () => invoke('sp_login'),
+    logout: () => invoke('sp_logout'),
+    saved: (cursor) => invoke('sp_saved', { cursor }),
+    playlists: () => invoke('sp_playlists'),
+    playlist: (id, cursor) => invoke('sp_playlist', { id, cursor }),
+    search: (q, cursor) => invoke('sp_search', { q, cursor }),
+    devices: () => invoke('sp_devices'),
+    play: (deviceId, uris, positionMs = 0) => invoke('sp_play', { deviceId, uris, positionMs }),
+    resume: (deviceId) => invoke('sp_resume', { deviceId }),
+    pause: (deviceId) => invoke('sp_pause', { deviceId }),
+    seek: (ms, deviceId) => invoke('sp_seek', { ms: Math.max(0, Math.round(ms)), deviceId }),
+    volume: (percent, deviceId) => invoke('sp_volume', { percent: Math.round(percent), deviceId }),
+    state: () => invoke('sp_state')
+  },
+
+  soundcloud: {
+    status: () => invoke('sc_status'),
+    login: () => invoke('sc_login'),
+    logout: () => invoke('sc_logout'),
+    likes: (cursor) => invoke('sc_likes', { cursor }),
+    mine: (cursor) => invoke('sc_mine', { cursor }),
+    playlists: () => invoke('sc_playlists'),
+    playlist: (urn, cursor) => invoke('sc_playlist', { urn, cursor }),
+    search: (q, cursor) => invoke('sc_search', { q, cursor }),
+    saveOriginal: (track) => invoke('sc_save_original', { track })
+  },
+
+  mixes: {
+    list: () => invoke('mix_list'),
+    get: (id) => invoke('mix_get', { id }),
+    create: (name) => invoke('mix_create', { name }),
+    rename: (id, name) => invoke('mix_rename', { id, name }),
+    remove: (id) => invoke('mix_delete', { id }),
+    add: (id, tracks) => invoke('mix_add', { id, tracks }),
+    removeTracks: (id, trackIds) => invoke('mix_remove', { id, trackIds }),
+    move: (id, from, to) => invoke('mix_move', { id, from, to })
+  },
+
+  group: {
+    takeLink: () => invoke('group_take_link'),
+    hostLocal: (port) => invoke('group_host_local', { port })
+  },
+
+  engine: {
+    play: (req) => invoke('engine_play', { req }),
+    pause: () => invoke('engine_pause'),
+    resume: () => invoke('engine_resume'),
+    stop: () => invoke('engine_stop'),
+    seek: (secs) => invoke('engine_seek', { secs }),
+    volume: (volume) => invoke('engine_volume', { volume }),
+    status: () => invoke('engine_status'),
+    devices: () => invoke('engine_devices')
+  }
+};

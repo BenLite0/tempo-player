@@ -1,0 +1,1263 @@
+import { api, listen, coverUrl } from './api.js';
+import { Player } from './player.js';
+import { Group, parseInvite } from './group.js';
+
+// ---------------------------------------------------------------- helpers
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (sec) => {
+  if (!isFinite(sec) || sec < 0) sec = 0;
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+};
+const cssUrl = (u) => (u ? `url("${String(u).replace(/"/g, '%22')}")` : 'none');
+
+const I = {
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
+  shuffle: '<svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4V8h-2.2l-3 3.6-1-1.2L13.6 6.5H17V3ZM3 6.5h4.4l9 10.5H17v-3l4 4-4 4v-3.5h-1.4l-9-10.5H3v-1.5Zm0 11h3.6l2.6-3 1 1.2-2.9 3.3H3V17.5Z"/></svg>',
+  queue: '<svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>',
+  next: '<svg viewBox="0 0 24 24"><path d="M3 6h11v1.5H3V6Zm0 5h11v1.5H3V11Zm0 5h7v1.5H3V16Zm13-3 5 3.5-5 3.5v-7Z"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M3 5h6l2 2h10v12H3V5Zm1.5 1.5v11h15v-9h-9.1l-2-2H4.5Z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M9 3h6l1 2h4v1.5H4V5h4l1-2Zm-3 5h12l-1 13H7L6 8Zm1.6 1.5.8 10h7.2l.8-10H7.6Z"/></svg>',
+  link: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6h-1.5V6.6l-7.2 7.2-1.1-1.1 7.2-7.2H14V4ZM5 6h6v1.5H6.5v10h10V13H18v6H5V6Z"/></svg>',
+  download: '<svg viewBox="0 0 24 24"><path d="M11 4h2v8.2l3-3 1.4 1.4L12 16 6.6 10.6 8 9.2l3 3V4ZM5 18h14v2H5z"/></svg>',
+  disc: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Zm0 1.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15Zm0 5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z"/></svg>',
+  heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-9.3-9.2C1.5 7.6 3.6 4.5 6.8 4.5c2 0 3.4 1.1 4.2 2.4.8-1.3 2.2-2.4 4.2-2.4 3.2 0 5.3 3.1 4.1 6.3C19.5 15.4 12 20 12 20Z"/></svg>',
+  list: '<svg viewBox="0 0 24 24"><path d="M4 6h16v1.5H4V6Zm0 5h16v1.5H4V11Zm0 5h10v1.5H4V16Z"/></svg>',
+  wave: '<svg viewBox="0 0 24 24"><path d="M3 11h2v2H3v-2Zm4-3h2v8H7V8Zm4-4h2v16h-2V4Zm4 4h2v8h-2V8Zm4 3h2v2h-2v-2Z"/></svg>',
+  upload: '<svg viewBox="0 0 24 24"><path d="M12 3l5 5h-3.5v6h-3V8H7l5-5Zm-7 13h2v3h10v-3h2v5H5v-5Z"/></svg>',
+  search: '<svg viewBox="0 0 24 24"><path d="M10.5 4a6.5 6.5 0 1 0 4.03 11.6l4.43 4.43 1.06-1.06-4.43-4.43A6.5 6.5 0 0 0 10.5 4Zm0 1.5a5 5 0 1 1 0 10 5 5 0 0 1 0-10Z"/></svg>',
+  mixAdd: '<svg viewBox="0 0 24 24"><path d="M3 5h12v1.5H3V5Zm0 4.5h12V11H3V9.5ZM3 14h7v1.5H3V14Zm14-1h1.5v3h3v1.5h-3v3H17v-3h-3V16h3v-3Z"/></svg>',
+  mix: '<svg viewBox="0 0 24 24"><path d="M9 4h11v11.5a3 3 0 1 1-1.5-2.6V8.5h-8V17a3 3 0 1 1-1.5-2.6V4Zm1.5 1.5V7h8V5.5h-8ZM7.5 15.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm10-.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z"/></svg>',
+  minus: '<svg viewBox="0 0 24 24"><path d="M5 11.25h14v1.5H5z"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="m15.6 3.6 4.8 4.8L9 19.8H4.2V15L15.6 3.6Zm0 2.1L5.7 15.6v2.7h2.7l9.9-9.9-2.7-2.7Z"/></svg>',
+  users: '<svg viewBox="0 0 24 24"><path d="M9 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Zm0 1.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM2.5 19c0-3.3 2.9-5.5 6.5-5.5s6.5 2.2 6.5 5.5V20H14v-1c0-2.3-2.1-4-5-4s-5 1.7-5 4v1H2.5v-1Z"/></svg>',
+  copy: '<svg viewBox="0 0 24 24"><path d="M8 3h11v13h-2V5H8V3ZM5 7h10v14H5V7Zm1.5 1.5v11h7v-11h-7Z"/></svg>'
+};
+
+function toast(msg, { error = false, ms = 4500 } = {}) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (error ? ' error' : '');
+  el.textContent = msg;
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), ms);
+  return el;
+}
+function progressToast(label) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.innerHTML = `<div class="t-label"></div><div class="bar"><i></i></div>`;
+  $('.t-label', el).textContent = label;
+  $('#toasts').appendChild(el);
+  return {
+    set(p, text) {
+      $('.bar i', el).style.width = `${Math.round(p * 100)}%`;
+      if (text) $('.t-label', el).textContent = text;
+    },
+    done(text, ms = 2500) {
+      this.set(1, text);
+      setTimeout(() => el.remove(), ms);
+    }
+  };
+}
+const guard = (fn) => async (...a) => {
+  try {
+    return await fn(...a);
+  } catch (e) {
+    toast(e.message, { error: true });
+  }
+};
+
+// ---------------------------------------------------------------- state
+const player = new Player();
+const group = new Group(player, (t) => resolveForMe(t));
+const state = {
+  settings: null,
+  local: [],
+  mixes: [],
+  sp: { connected: false, playlists: [] },
+  sc: { connected: false, playlists: [] },
+  view: { type: 'local' },
+  tracks: [],
+  next: null,
+  loader: null,
+  filter: '',
+  searchQuery: '',
+  searchChip: 'all',
+  viewToken: 0
+};
+
+const localNorm = (t) => ({ ...t, artwork: coverUrl(t.artworkFile) });
+
+// ---------------------------------------------------------------- sidebar
+function navItem({ view, icon, label, count, sub }) {
+  const active = view.type === state.view.type && (view.id ?? null) === (state.view.id ?? null);
+  return `<button class="nav-item${sub ? ' sub' : ''}${active ? ' active' : ''}" data-view='${esc(JSON.stringify(view))}'>
+    ${icon || ''}<span>${esc(label)}</span>${count != null ? `<span class="count">${count}</span>` : ''}</button>`;
+}
+
+function renderNav() {
+  const sp = state.sp, sc = state.sc;
+  $('#nav').innerHTML = `
+    <div class="nav-section">
+      <div class="nav-title"><span><i class="dot" style="background:var(--accent)"></i>Mixes</span><button class="nav-add" data-action="mix-new" title="New mix">+</button></div>
+      ${state.mixes.length
+        ? state.mixes.map((m) => navItem({ view: { type: 'mix', id: m.id, name: m.name }, icon: I.mix, label: m.name, count: m.count })).join('')
+        : `<button class="nav-item connect" data-action="mix-new">New mix</button>`}
+    </div>
+    <div class="nav-section">
+      <div class="nav-title"><span><i class="dot" style="background:var(--local)"></i>Your music</span></div>
+      ${navItem({ view: { type: 'local' }, icon: I.disc, label: 'All tracks', count: state.local.length })}
+      ${navItem({ view: { type: 'local-lossless' }, icon: I.wave, label: 'Lossless', count: state.local.filter((t) => t.lossless).length })}
+      <button class="nav-item" data-action="import">${I.upload}<span>Import files…</span></button>
+    </div>
+    <div class="nav-section">
+      <div class="nav-title"><span><i class="dot" style="background:var(--spotify)"></i>Spotify</span>${sp.connected ? `<span class="who">${esc(sp.name || '')}</span>` : ''}</div>
+      ${sp.connected
+        ? navItem({ view: { type: 'sp-liked' }, icon: I.heart, label: 'Liked Songs' }) +
+          sp.playlists.map((p) => navItem({ view: { type: 'sp-pl', id: p.id, name: p.name, artwork: p.artwork }, label: p.name, count: p.count, sub: true })).join('')
+        : `<button class="nav-item connect" data-action="sp-connect">Connect Spotify</button>`}
+    </div>
+    <div class="nav-section">
+      <div class="nav-title"><span><i class="dot" style="background:var(--soundcloud)"></i>SoundCloud</span>${sc.connected ? `<span class="who">${esc(sc.name || '')}</span>` : ''}</div>
+      ${sc.connected
+        ? navItem({ view: { type: 'sc-likes' }, icon: I.heart, label: 'Likes' }) +
+          navItem({ view: { type: 'sc-mine' }, icon: I.upload, label: 'My uploads' }) +
+          sc.playlists.map((p) => navItem({ view: { type: 'sc-pl', id: p.id, name: p.name, artwork: p.artwork }, label: p.name, count: p.count, sub: true })).join('')
+        : `<button class="nav-item connect" data-action="sc-connect">Connect SoundCloud</button>`}
+    </div>`;
+  $('.settings-link').classList.toggle('active', state.view.type === 'settings');
+}
+
+document.addEventListener('click', (e) => {
+  const nav = e.target.closest('[data-view]');
+  if (nav && (nav.closest('.sidebar'))) {
+    const v = nav.dataset.view === 'settings' ? { type: 'settings' } : JSON.parse(nav.dataset.view);
+    return go(v);
+  }
+  const act = e.target.closest('[data-action]');
+  if (act) {
+    const a = act.dataset.action;
+    if (a === 'import') return importFiles();
+    if (a === 'add-folder') return addFolder();
+    if (a === 'sp-connect' || a === 'sc-connect') return go({ type: 'settings' });
+    if (a === 'mix-new') return newMix();
+    if (a === 'mix-add-all') return addViewToMix(act);
+    if (a === 'mix-rename') return renameMix();
+    if (a === 'mix-delete') return deleteMix();
+  }
+});
+
+// ---------------------------------------------------------------- views
+const VIEWS = {
+  local: () => ({
+    kicker: 'Library', title: 'Your music', icon: I.disc, tint: '',
+    sub: `${state.local.length} tracks · ${state.local.filter((t) => t.lossless).length} lossless`,
+    actions: `<button class="btn" data-action="import">${I.upload}Import files</button><button class="btn" data-action="add-folder">${I.folder}Add folder</button>`,
+    static: () => state.local,
+    empty: `<div class="empty">${I.upload}<h3>Your library is empty</h3><p>Drop audio files or folders anywhere on this window, or import them.<br>FLAC, ALAC, WAV and AIFF play untouched at their native resolution.</p>
+      <div class="vh-actions"><button class="btn primary" data-action="import">${I.upload}Import files</button><button class="btn" data-action="add-folder">${I.folder}Add a folder</button></div></div>`
+  }),
+  'local-lossless': () => ({
+    kicker: 'Library', title: 'Lossless', icon: I.wave, tint: '',
+    sub: 'FLAC, ALAC, WAV and AIFF files',
+    static: () => state.local.filter((t) => t.lossless),
+    empty: `<div class="empty">${I.wave}<h3>No lossless files yet</h3><p>Import FLAC, ALAC, WAV or AIFF files to see them here.</p></div>`
+  }),
+  'sp-liked': () => ({ kicker: 'Spotify', title: 'Liked Songs', icon: I.heart, tint: 'spotify', sub: 'Plays through Spotify Connect', load: (c) => api.spotify.saved(c) }),
+  'sp-pl': (v) => ({ kicker: 'Spotify playlist', title: v.name, art: v.artwork, tint: 'spotify', sub: 'Plays through Spotify Connect', load: (c) => api.spotify.playlist(v.id, c) }),
+  'sc-likes': () => ({ kicker: 'SoundCloud', title: 'Likes', icon: I.heart, tint: 'soundcloud', sub: 'Originals are used when the artist allows downloads', load: (c) => api.soundcloud.likes(c) }),
+  'sc-mine': () => ({ kicker: 'SoundCloud', title: 'My uploads', icon: I.upload, tint: 'soundcloud', load: (c) => api.soundcloud.mine(c) }),
+  'sc-pl': (v) => ({ kicker: 'SoundCloud playlist', title: v.name, art: v.artwork, tint: 'soundcloud', load: (c) => api.soundcloud.playlist(v.id, c) }),
+  mix: (v) => {
+    const m = state.mixes.find((x) => x.id === v.id);
+    const parts = m ? [m.spotify && `${m.spotify} Spotify`, m.soundcloud && `${m.soundcloud} SoundCloud`, m.local && `${m.local} yours`].filter(Boolean) : [];
+    return {
+      kicker: 'Mix', title: m?.name || v.name, icon: I.mix, tint: 'mix', isMix: true,
+      sub: m ? `${m.count} track${m.count === 1 ? '' : 's'}${parts.length ? ' · ' + parts.join(' · ') : ''}` : '',
+      actions: `<button class="btn" data-action="mix-rename">${I.edit}Rename</button><button class="btn danger" data-action="mix-delete">${I.trash}Delete</button>`,
+      load: async () => ({ tracks: (await api.mixes.get(v.id)).tracks.map(restoreMixTrack), next: null }),
+      empty: `<div class="empty">${I.mix}<h3>This mix is empty</h3><p>Open a Spotify playlist, your SoundCloud likes or your own music and press <b>Add all to mix</b>,<br>or use the ${I.mixAdd} button on any song.</p></div>`
+    };
+  }
+};
+
+function go(view) {
+  state.view = view;
+  state.filter = '';
+  renderNav();
+  if (view.type === 'settings') return renderSettings();
+  if (view.type === 'search') return renderSearch();
+  renderList(VIEWS[view.type](view));
+}
+
+function header({ kicker, title, sub, icon, art, actions = '', filter = true }) {
+  return `<div class="vh-art" style="background-image:${cssUrl(art)}">${art ? '' : icon || ''}</div>
+    <div class="vh-text">
+      <div class="vh-kicker">${esc(kicker)}</div>
+      <div class="vh-title">${esc(title)}</div>
+      <div class="vh-sub">${esc(sub || '')}</div>
+      <div class="vh-actions">
+        <button class="btn primary" data-list="play">${I.play}Play</button>
+        <button class="btn" data-list="shuffle">${I.shuffle}Shuffle</button>
+        ${actions}
+        ${filter ? `<input class="filter" id="filter" placeholder="Filter" value="${esc(state.filter)}" />` : ''}
+      </div>
+    </div>`;
+}
+
+async function renderList(def) {
+  const token = ++state.viewToken;
+  if (!def.isMix) def.actions = (def.actions || '') + `<button class="btn" data-action="mix-add-all">${I.mixAdd}Add all to mix</button>`;
+  $('#content').className = 'content' + (def.tint ? ` tint-${def.tint}` : '');
+  $('#view-header').innerHTML = header(def);
+  state.loader = def.load || null;
+  state.next = null;
+  if (def.static) {
+    state.tracks = def.static();
+    drawTracks(def.empty);
+    return;
+  }
+  state.tracks = [];
+  $('#view-body').innerHTML = '<div class="spinner"></div>';
+  try {
+    const page = await def.load(null);
+    if (token !== state.viewToken) return;
+    state.tracks = page.tracks;
+    state.next = page.next;
+    drawTracks(def.empty || `<div class="empty">${I.list}<h3>Nothing here</h3></div>`);
+  } catch (e) {
+    if (token !== state.viewToken) return;
+    $('#view-body').innerHTML = `<div class="empty"><h3>Couldn't load this</h3><p>${esc(e.message)}</p></div>`;
+  }
+}
+
+function visibleTracks() {
+  const f = state.filter.trim().toLowerCase();
+  if (!f) return state.tracks;
+  return state.tracks.filter((t) => `${t.title} ${t.artist} ${t.album}`.toLowerCase().includes(f));
+}
+
+function qualityBadges(t) {
+  if (t.source === 'local') {
+    if (!t.playable) return `<span class="badge warn" title="${esc(t.unplayableReason)}">Unsupported</span>`;
+    return `<span class="badge ${t.lossless ? 'hq' : ''}">${esc(t.quality)}</span>`;
+  }
+  if (t.source === 'soundcloud') {
+    if (t.originalPlayable) return `<span class="badge orig" title="Artist provides the original file">Original ${esc((t.originalFormat || '').toUpperCase())}</span>`;
+    if (t.access === 'preview') return `<span class="badge warn">Preview</span>`;
+    return `<span class="badge">AAC 160</span>`;
+  }
+  return `<span class="badge sp" title="Lossless when Spotify's Audio quality is set to Lossless">Connect</span>`;
+}
+
+function rowActions(t) {
+  const guest = group.role === 'guest';
+  let a = guest
+    ? `<button class="icon-btn" data-row="queue" title="Add to the host's queue">${I.queue}</button>`
+    : `<button class="icon-btn" data-row="next" title="Play next">${I.next}</button>
+           <button class="icon-btn" data-row="queue" title="Add to queue">${I.queue}</button>`;
+  a += state.view.type === 'mix'
+    ? `<button class="icon-btn" data-row="unmix" title="Remove from this mix">${I.minus}</button>`
+    : `<button class="icon-btn" data-row="mix" title="Add to mix">${I.mixAdd}</button>`;
+  if (t.source === 'local') a += `<button class="icon-btn" data-row="reveal" title="Show in folder">${I.folder}</button>`;
+  else if (t.source === 'soundcloud' && t.original) a += `<button class="icon-btn" data-row="save" title="Save original to library">${I.download}</button>`;
+  else if (t.link) a += `<button class="icon-btn" data-row="link" title="Open in browser">${I.link}</button>`;
+  return a;
+}
+
+function isPlayable(t) {
+  return t.source === 'local' ? t.playable !== false : t.access !== 'blocked';
+}
+
+function rowHtml(t, i) {
+  const cur = player.current?.id === t.id;
+  return `<div class="row${cur ? ' playing' : ''}${isPlayable(t) ? '' : ' disabled'}" data-i="${i}">
+    <div class="r-num"><span class="n">${i + 1}</span><button class="icon-btn play-mini" data-row="play">${I.play}</button></div>
+    <div class="r-main"><div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
+      <div class="r-text"><div class="r-title">${esc(t.title)}</div><div class="r-artist">${esc(t.artist)}</div></div></div>
+    <div class="r-album">${esc(t.album)}</div>
+    <div class="r-q"><span class="badge src ${t.source}" title="${t.source}"></span>${qualityBadges(t)}</div>
+    <div class="r-dur">${fmt((t.durationMs || 0) / 1000)}</div>
+    <div class="r-actions">${rowActions(t)}</div>
+  </div>`;
+}
+
+function drawTracks(emptyHtml = '') {
+  const list = visibleTracks();
+  if (!list.length && !state.filter) {
+    $('#view-body').innerHTML = emptyHtml || '<div class="empty"><h3>Nothing here</h3></div>';
+    return;
+  }
+  $('#view-body').innerHTML = `<div class="tracks">
+      <div class="thead"><div style="text-align:right">#</div><div>Title</div><div>Album</div><div>Quality</div><div style="text-align:right">Time</div><div></div></div>
+      ${list.map(rowHtml).join('')}
+    </div>
+    ${state.next != null && !state.filter ? '<div class="load-more"><button class="btn" id="load-more">Load more</button></div>' : ''}`;
+}
+
+async function loadMore() {
+  const btn = $('#load-more');
+  if (!btn || !state.loader) return;
+  btn.disabled = true;
+  btn.textContent = 'Loading…';
+  try {
+    const page = await state.loader(state.next);
+    state.tracks.push(...page.tracks);
+    state.next = page.next;
+    drawTracks();
+  } catch (e) {
+    toast(e.message, { error: true });
+    btn.disabled = false;
+    btn.textContent = 'Load more';
+  }
+}
+
+$('#view-body').addEventListener('click', guard(async (e) => {
+  if (e.target.id === 'load-more') return loadMore();
+  const chip = e.target.closest('[data-chip]');
+  if (chip) {
+    state.searchChip = chip.dataset.chip;
+    return drawSearch();
+  }
+  const row = e.target.closest('.row');
+  if (!row) return;
+  const list = visibleTracks();
+  const t = list[+row.dataset.i];
+  const act = e.target.closest('[data-row]')?.dataset.row;
+  if (!t || !act) return;
+  if (act === 'play') return playFrom(list, +row.dataset.i);
+  if (act === 'queue' && group.role === 'guest') return suggestToHost(t);
+  if (act === 'queue') return player.addToQueue(t), toast(`Added “${t.title}” to the queue`, { ms: 2000 });
+  if (act === 'next') return player.playNext(t), toast(`“${t.title}” plays next`, { ms: 2000 });
+  if (act === 'mix') {
+    const id = await pickMix(e.target.closest('[data-row]'));
+    if (!id) return;
+    const n = await api.mixes.add(id, [t]);
+    const m = state.mixes.find((x) => x.id === id);
+    return toast(n ? `Added “${t.title}” to ${m?.name || 'the mix'}` : `Already in ${m?.name || 'that mix'}`, { ms: 2000 });
+  }
+  if (act === 'unmix') {
+    await api.mixes.removeTracks(state.view.id, [t.id]);
+    state.tracks = state.tracks.filter((x) => x.id !== t.id);
+    await refreshMixes();
+    $('#view-header').innerHTML = header(VIEWS.mix(state.view));
+    return drawTracks(VIEWS.mix(state.view).empty);
+  }
+  if (act === 'reveal') return api.reveal(t.path);
+  if (act === 'link') return api.openUrl(t.link);
+  if (act === 'save') {
+    const p = progressToast(`Saving original of “${t.title}”…`);
+    const off = await listen('download://progress', (d) => d.id === t.id && p.set(d.progress));
+    try {
+      await api.soundcloud.saveOriginal(t);
+      p.done(`Saved “${t.title}” to your library`);
+    } catch (err) {
+      p.done(`Couldn't save: ${err.message}`, 5000);
+    } finally {
+      off();
+    }
+  }
+}));
+
+$('#view-body').addEventListener('dblclick', (e) => {
+  const row = e.target.closest('.row');
+  if (row && !e.target.closest('[data-row]')) playFrom(visibleTracks(), +row.dataset.i);
+});
+
+$('#view-header').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-list]');
+  if (!b) return;
+  if (group.role === 'guest') return toast('The host controls playback. Press + on a song to add it to their queue.', { ms: 3500 });
+  const list = visibleTracks().filter(isPlayable);
+  if (!list.length) return;
+  if (b.dataset.list === 'shuffle' && !player.shuffle) player.toggleShuffle();
+  if (b.dataset.list === 'play' && player.shuffle) player.toggleShuffle();
+  player.setQueue(list, b.dataset.list === 'shuffle' ? Math.floor(Math.random() * list.length) : 0);
+});
+$('#view-header').addEventListener('input', (e) => {
+  if (e.target.id !== 'filter') return;
+  state.filter = e.target.value;
+  drawTracks();
+});
+
+function playFrom(list, i) {
+  const t = list[i];
+  if (group.role === 'guest') return suggestToHost(t);
+  if (!isPlayable(t)) return toast(t.unplayableReason || 'This track can’t be played.', { error: true });
+  const playable = list.filter(isPlayable);
+  player.setQueue(playable, playable.indexOf(t));
+}
+
+function markPlaying() {
+  const id = player.current?.id;
+  const list = visibleTracks();
+  document.querySelectorAll('#view-body .row').forEach((r) => r.classList.toggle('playing', list[+r.dataset.i]?.id === id));
+}
+
+// ---------------------------------------------------------------- search
+let searchTimer = null;
+$('#search').addEventListener('input', (e) => {
+  clearTimeout(searchTimer);
+  const q = e.target.value.trim();
+  searchTimer = setTimeout(() => {
+    state.searchQuery = q;
+    if (q) go({ type: 'search' });
+    else if (state.view.type === 'search') go({ type: 'local' });
+  }, 350);
+});
+
+async function renderSearch() {
+  const q = state.searchQuery;
+  const token = ++state.viewToken;
+  $('#content').className = 'content';
+  $('#view-header').innerHTML = `<div class="vh-art">${I.search}</div><div class="vh-text"><div class="vh-kicker">Search</div><div class="vh-title">“${esc(q)}”</div>
+    <div class="vh-sub">Across your library${state.sp.connected ? ', Spotify' : ''}${state.sc.connected ? ', SoundCloud' : ''}</div></div>`;
+  $('#view-body').innerHTML = '<div class="spinner"></div>';
+  state.loader = null;
+  state.next = null;
+  const ql = q.toLowerCase();
+  const local = state.local.filter((t) => `${t.title} ${t.artist} ${t.album}`.toLowerCase().includes(ql)).slice(0, 100);
+  const [sp, sc] = await Promise.all([
+    state.sp.connected ? api.spotify.search(q).then((r) => r.tracks).catch((e) => (toast(e.message, { error: true }), [])) : [],
+    state.sc.connected ? api.soundcloud.search(q).then((r) => r.tracks).catch((e) => (toast(e.message, { error: true }), [])) : []
+  ]);
+  if (token !== state.viewToken) return;
+  state.searchResults = { local, spotify: sp, soundcloud: sc };
+  drawSearch();
+}
+
+function drawSearch() {
+  const r = state.searchResults || { local: [], spotify: [], soundcloud: [] };
+  const chip = state.searchChip;
+  // interleave sources so "All" shows a mix near the top
+  const all = [];
+  for (let i = 0; i < Math.max(r.local.length, r.spotify.length, r.soundcloud.length); i++) {
+    for (const src of ['local', 'spotify', 'soundcloud']) if (r[src][i]) all.push(r[src][i]);
+  }
+  state.tracks = chip === 'all' ? all : r[chip];
+  const chips = [['all', 'All', all.length], ['local', 'Your music', r.local.length], ['spotify', 'Spotify', r.spotify.length], ['soundcloud', 'SoundCloud', r.soundcloud.length]]
+    .map(([k, l, n]) => `<button class="chip${chip === k ? ' active' : ''}" data-chip="${k}">${l} · ${n}</button>`).join('');
+  drawTracks(`<div class="empty">${I.search}<h3>No results</h3><p>${state.sp.connected || state.sc.connected ? '' : 'Connect Spotify or SoundCloud in Settings to search them too.'}</p></div>`);
+  $('#view-body').insertAdjacentHTML('afterbegin', `<div class="chips">${chips}</div>`);
+}
+
+// ---------------------------------------------------------------- settings
+function renderSettings() {
+  ++state.viewToken;
+  const s = state.settings;
+  const plat = s.platform;
+  const bpText = plat === 'windows'
+    ? 'Uses WASAPI exclusive mode: Tempo takes the output device and the Windows mixer is bypassed. Other apps are silent while Tempo plays.'
+    : plat === 'macos'
+      ? 'Switches your output device to each track’s sample rate so CoreAudio never resamples.'
+      : 'Opens the device at each track’s native rate. Choose a “hw:” device under Output for a direct, mixer-free path.';
+  $('#content').className = 'content';
+  $('#view-header').innerHTML = `<div class="vh-text"><div class="vh-kicker">Tempo</div><div class="vh-title">Settings</div></div>`;
+  $('#view-body').innerHTML = `<div class="settings">
+    <div class="card">
+      <h3><span class="dot" style="background:var(--spotify)"></span>Spotify</h3>
+      <p>Create an app at <a data-href="https://developer.spotify.com/dashboard">developer.spotify.com/dashboard</a> (needs a Premium account), tick <b>Web API</b>, and add this Redirect URI. Playback goes through Spotify Connect: keep the Spotify app open with <b>Settings → Audio quality → Lossless</b> for 24-bit FLAC.</p>
+      <div class="field"><label>Redirect URI</label><div class="copy"><code>${esc(s.redirects.spotify)}</code><button class="icon-btn" data-copy="${esc(s.redirects.spotify)}">${I.copy}</button></div></div>
+      <div class="field"><label>Client ID</label><input type="text" id="sp-id" value="${esc(s.spotifyClientId)}" spellcheck="false" /></div>
+      <div class="status-line">${state.sp.connected
+        ? `<span class="status-pill ok">Connected as ${esc(state.sp.name || '')}</span><button class="btn" data-set="sp-logout">Disconnect</button>`
+        : `<button class="btn spotify" data-set="sp-login">Connect Spotify</button>${state.sp.error ? `<span class="status-pill">${esc(state.sp.error)}</span>` : ''}`}</div>
+    </div>
+
+    <div class="card">
+      <h3><span class="dot" style="background:var(--soundcloud)"></span>SoundCloud</h3>
+      <p>Register an app at <a data-href="https://soundcloud.com/you/apps">soundcloud.com/you/apps</a> (SoundCloud requires Artist Pro for API apps) and add this Redirect URI. Streams are AAC 160 kbps; when an artist enables downloads, Tempo plays their original file instead — often lossless WAV/FLAC.</p>
+      <div class="field"><label>Redirect URI</label><div class="copy"><code>${esc(s.redirects.soundcloud)}</code><button class="icon-btn" data-copy="${esc(s.redirects.soundcloud)}">${I.copy}</button></div></div>
+      <div class="field"><label>Client ID</label><input type="text" id="sc-id" value="${esc(s.soundcloudClientId)}" spellcheck="false" /></div>
+      <div class="field"><label>Client Secret</label><input type="password" id="sc-secret" value="${esc(s.soundcloudClientSecret)}" spellcheck="false" /></div>
+      <div class="status-line">${state.sc.connected
+        ? `<span class="status-pill ok">Connected as ${esc(state.sc.name || '')}</span><button class="btn" data-set="sc-logout">Disconnect</button>`
+        : `<button class="btn soundcloud" data-set="sc-login">Connect SoundCloud</button>${state.sc.error ? `<span class="status-pill">${esc(state.sc.error)}</span>` : ''}`}</div>
+      <label class="toggle" style="margin-top:14px"><input type="checkbox" id="sc-orig" ${s.preferSoundcloudOriginals ? 'checked' : ''}/> Play the artist’s original file when available</label>
+    </div>
+
+    <div class="card">
+      <h3><span class="dot" style="background:var(--accent)"></span>Listen together</h3>
+      <p>Start a session from the ${I.users} button in the player bar and send the link to friends. Everyone hears the same thing at the same moment on their own accounts. A <b>relay server</b> passes the sync messages between you; deploy the free one in this repo (see the README) and paste its address here. Without one, Tempo can host the session itself for people on your network.</p>
+      <div class="field"><label>Your name in sessions</label><input type="text" id="g-set-name" value="${esc(s.groupName)}" placeholder="e.g. Ben" /></div>
+      <div class="field"><label>Relay server</label><input type="text" id="g-set-relay" value="${esc(s.relayUrl)}" placeholder="https://tempo-relay.onrender.com" spellcheck="false" /></div>
+    </div>
+
+    <div class="card">
+      <h3>Playback</h3>
+      <label class="toggle"><input type="checkbox" id="bitperfect" ${s.bitPerfect ? 'checked' : ''}/> Bit-perfect output</label>
+      <p>${esc(bpText)} Keep Tempo’s volume at 100% for bit-perfect playback; use your DAC or amp for volume.</p>
+    </div>
+
+    <div class="card">
+      <h3>Library</h3>
+      <p>Imported and dropped files are copied here, untouched. Watched folders are read in place.</p>
+      <div class="folder-row"><span>${esc(s.libraryDir)}</span><button class="btn" data-set="lib-dir">Change</button></div>
+      ${s.watchedFolders.map((d) => `<div class="folder-row"><span>${esc(d)}</span><button class="btn danger" data-set="rm-folder" data-dir="${esc(d)}">Remove</button></div>`).join('')}
+      <div class="status-line"><button class="btn" data-action="add-folder">${I.folder}Add folder</button><button class="btn" data-set="rescan">Rescan</button></div>
+    </div>
+
+    <div class="card">
+      <h3>What “best quality” means per source</h3>
+      <table class="qtable">
+        <tr><td>Your files</td><td>Decoded by Tempo’s Rust engine and sent to the device at their native sample rate and bit depth. FLAC, ALAC, WAV and AIFF at any resolution your DAC supports; MP3, AAC and Vorbis too.</td></tr>
+        <tr><td>Spotify</td><td>Up to 24-bit/44.1 kHz FLAC (Premium, Lossless enabled in the Spotify app). Spotify decodes its own DRM-protected stream; Tempo is the remote.</td></tr>
+        <tr><td>SoundCloud</td><td>AAC 160 kbps stream, or the artist’s original upload (often lossless) when downloads are enabled.</td></tr>
+      </table>
+    </div>
+  </div>`;
+}
+
+$('#view-body').addEventListener('change', guard(async (e) => {
+  const id = e.target.id;
+  if (id === 'sp-id') await saveSettings({ spotifyClientId: e.target.value });
+  if (id === 'sc-id') await saveSettings({ soundcloudClientId: e.target.value });
+  if (id === 'sc-secret') await saveSettings({ soundcloudClientSecret: e.target.value });
+  if (id === 'sc-orig') await saveSettings({ preferSoundcloudOriginals: e.target.checked });
+  if (id === 'bitperfect') await saveSettings({ bitPerfect: e.target.checked });
+  if (id === 'g-set-name') await saveSettings({ groupName: e.target.value.trim() });
+  if (id === 'g-set-relay') await saveSettings({ relayUrl: e.target.value.trim().replace(/\/+$/, '') });
+}));
+
+$('#view-body').addEventListener('click', guard(async (e) => {
+  const link = e.target.closest('[data-href]');
+  if (link) return api.openUrl(link.dataset.href);
+  const copy = e.target.closest('[data-copy]');
+  if (copy) {
+    await navigator.clipboard.writeText(copy.dataset.copy).catch(() => {});
+    return toast('Copied', { ms: 1200 });
+  }
+  const b = e.target.closest('[data-set]');
+  if (!b) return;
+  const what = b.dataset.set;
+  if (what === 'sp-login' || what === 'sc-login') {
+    await flushSettingsInputs();
+    b.disabled = true;
+    b.textContent = 'Waiting for browser…';
+    try {
+      if (what === 'sp-login') await api.spotify.login();
+      else await api.soundcloud.login();
+      await refreshServices();
+      toast('Connected');
+    } finally {
+      renderSettings();
+    }
+  }
+  if (what === 'sp-logout') await api.spotify.logout(), await refreshServices(), renderSettings();
+  if (what === 'sc-logout') await api.soundcloud.logout(), await refreshServices(), renderSettings();
+  if (what === 'lib-dir') {
+    if (await api.library.chooseDir()) await refreshSettings(), renderSettings();
+  }
+  if (what === 'rm-folder') await api.library.removeFolder(b.dataset.dir), await refreshSettings(), renderSettings();
+  if (what === 'rescan') {
+    const n = await api.library.rescan();
+    toast(`Library rescanned: ${n} files`);
+  }
+}));
+
+async function flushSettingsInputs() {
+  const patch = {};
+  if ($('#sp-id')) patch.spotifyClientId = $('#sp-id').value;
+  if ($('#sc-id')) patch.soundcloudClientId = $('#sc-id').value;
+  if ($('#sc-secret')) patch.soundcloudClientSecret = $('#sc-secret').value;
+  await saveSettings(patch);
+}
+async function saveSettings(patch) {
+  await api.settings.set(patch);
+  await refreshSettings();
+}
+async function refreshSettings() {
+  state.settings = await api.settings.get();
+}
+
+// ---------------------------------------------------------------- services
+async function refreshServices() {
+  const [sp, sc] = await Promise.all([api.spotify.status().catch(() => ({ connected: false })), api.soundcloud.status().catch(() => ({ connected: false }))]);
+  state.sp = { ...sp, playlists: [] };
+  state.sc = { ...sc, playlists: [] };
+  renderNav();
+  if (sp.connected) api.spotify.playlists().then((p) => { state.sp.playlists = p; renderNav(); }).catch((e) => toast(e.message, { error: true }));
+  if (sc.connected) api.soundcloud.playlists().then((p) => { state.sc.playlists = p; renderNav(); }).catch((e) => toast(e.message, { error: true }));
+}
+
+async function refreshLocal() {
+  state.local = (await api.library.list()).map(localNorm);
+  renderNav();
+  if (state.view.type === 'local' || state.view.type === 'local-lossless') {
+    const def = VIEWS[state.view.type](state.view);
+    state.tracks = def.static();
+    $('#view-header').innerHTML = header(def);
+    drawTracks(def.empty);
+  }
+}
+
+// ---------------------------------------------------------------- import / drag & drop
+let importToast = null;
+listen('library://progress', ({ done, total }) => {
+  importToast ??= progressToast('Adding to library…');
+  importToast.set(total ? done / total : 1, `Adding to library… ${done}/${total}`);
+  if (done >= total) {
+    importToast.done(`Added ${total} file${total === 1 ? '' : 's'}`);
+    importToast = null;
+  }
+});
+listen('library://changed', () => refreshLocal());
+
+const importFiles = guard(async () => {
+  const n = await api.library.importDialog();
+  if (n === 0) return;
+});
+const addFolder = guard(async () => {
+  const dir = await api.library.addFolder();
+  if (dir) {
+    await refreshSettings();
+    if (state.view.type === 'settings') renderSettings();
+  }
+});
+
+listen('tauri://drag-enter', () => $('#drop-overlay').classList.add('show'));
+listen('tauri://drag-over', () => $('#drop-overlay').classList.add('show'));
+listen('tauri://drag-leave', () => $('#drop-overlay').classList.remove('show'));
+listen('tauri://drag-drop', guard(async (p) => {
+  $('#drop-overlay').classList.remove('show');
+  const paths = p?.paths || [];
+  if (!paths.length) return;
+  const n = await api.library.importPaths(paths);
+  if (!n) toast('No audio files found in what you dropped.', { error: true });
+}));
+
+// ---------------------------------------------------------------- player bar
+const playBtn = $('#btn-play');
+const seek = $('#seek');
+const vol = $('#volume');
+let seeking = false;
+
+const setRange = (el, v, max) => el.style.setProperty('--p', `${max ? (v / max) * 100 : 0}%`);
+
+playBtn.onclick = () => player.toggle();
+$('#btn-next').onclick = () => player.next();
+$('#btn-prev').onclick = () => player.prev();
+$('#btn-shuffle').onclick = () => player.toggleShuffle();
+$('#btn-repeat').onclick = () => player.cycleRepeat();
+$('#btn-queue').onclick = () => {
+  $('#group-panel').hidden = true;
+  $('#btn-group').classList.remove('on');
+  $('#queue-panel').hidden = !$('#queue-panel').hidden;
+  $('#btn-queue').classList.toggle('on', !$('#queue-panel').hidden);
+  renderQueue();
+};
+seek.addEventListener('input', () => {
+  seeking = true;
+  const t = (seek.value / 1000) * player.duration;
+  $('#t-pos').textContent = fmt(t);
+  setRange(seek, seek.value, 1000);
+});
+seek.addEventListener('change', () => {
+  player.seek((seek.value / 1000) * player.duration);
+  seeking = false;
+});
+vol.addEventListener('input', () => {
+  player.setVolume(vol.value / 100);
+  setRange(vol, vol.value, 100);
+});
+let lastVol = 1;
+$('#btn-mute').onclick = () => {
+  if (player.volume > 0) {
+    lastVol = player.volume;
+    vol.value = 0;
+  } else vol.value = Math.round(lastVol * 100);
+  vol.dispatchEvent(new Event('input'));
+};
+
+player.addEventListener('time', (e) => {
+  const { pos, dur } = e.detail;
+  if (seeking) return;
+  $('#t-pos').textContent = fmt(pos);
+  $('#t-dur').textContent = fmt(dur);
+  seek.value = dur ? Math.round((pos / dur) * 1000) : 0;
+  setRange(seek, seek.value, 1000);
+});
+player.addEventListener('state', () => playBtn.classList.toggle('playing', player.playing));
+player.addEventListener('modes', () => {
+  $('#btn-shuffle').classList.toggle('on', player.shuffle);
+  $('#btn-repeat').classList.toggle('on', player.repeat !== 'off');
+  $('#btn-repeat').classList.toggle('one', player.repeat === 'one');
+});
+player.addEventListener('queue', renderQueue);
+player.addEventListener('volume', renderNowPlaying);
+player.addEventListener('error', (e) => toast(e.detail, { error: true }));
+player.addEventListener('buffering', (e) => {
+  const b = $('#np-badges .buffering');
+  if (b) b.textContent = `Buffering ${Math.round(e.detail * 100)}%`;
+});
+player.addEventListener('track', () => {
+  renderNowPlaying();
+  markPlaying();
+  renderQueue();
+});
+
+function outputBadge() {
+  const st = player.engineStatus;
+  if (player.mode === 'spotify') return `<span class="badge sp">Spotify Connect · ${esc(player.spotifyDeviceName)}</span>`;
+  if (player.loading) return `<span class="badge buffering">Loading…</span>`;
+  if (!st?.output) return '';
+  const o = st.output;
+  const khz = (r) => `${+(r / 1000).toFixed(1)} kHz`;
+  if (o.bitPerfect && player.volume >= 0.999) {
+    return `<span class="badge hq" title="${esc(`${o.device} · ${o.format} · ${o.mode}`)}">Bit-perfect · ${khz(o.sampleRate)}</span>`;
+  }
+  if (o.resampled) {
+    return `<span class="badge" title="${esc(o.device)}">Resampled ${khz(st.source?.sampleRate || 0)} → ${khz(o.sampleRate)}</span>`;
+  }
+  if (o.bitPerfect) return `<span class="badge" title="Set volume to 100% for bit-perfect output">Volume &lt; 100%</span>`;
+  return `<span class="badge" title="${esc(o.device)}">${khz(o.sampleRate)} · ${esc(o.mode)}</span>`;
+}
+
+function renderNowPlaying() {
+  const t = player.current;
+  $('#np-art').style.backgroundImage = cssUrl(t?.artwork);
+  $('#np-title').textContent = t ? t.title : 'Nothing playing';
+  $('#np-artist').textContent = t ? t.artist : 'Pick something from your library';
+  if (!t) return void ($('#np-badges').innerHTML = '');
+  const label = player.engineStatus?.label || (t.source === 'local' ? t.quality : '');
+  $('#np-badges').innerHTML = `<span class="badge src ${t.source}"></span>${label && player.mode === 'engine' ? `<span class="badge ${/lossless|FLAC|ALAC|WAV|AIFF|PCM/i.test(label) ? 'hq' : ''}">${esc(label)}</span>` : ''}${outputBadge()}`;
+  playBtn.classList.toggle('busy', player.loading);
+}
+
+function renderQueue() {
+  if ($('#queue-panel').hidden) return;
+  const q = player.queue;
+  const item = (t, i) => `<div class="q-item${i === player.index ? ' current' : ''}" data-q="${i}">
+      <div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
+      <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}</div></div>
+      ${i === player.index ? '' : `<button class="icon-btn" data-qrm="${i}" title="Remove">${I.trash}</button>`}
+    </div>`;
+  const upcoming = q.slice(player.index + 1);
+  $('#queue-list').innerHTML =
+    (player.current ? `<div class="q-label">Now playing</div>${item(player.current, player.index)}` : '<div class="empty" style="padding:30px 10px"><p>Queue is empty</p></div>') +
+    (upcoming.length ? `<div class="q-label">Up next</div>${upcoming.map((t, k) => item(t, player.index + 1 + k)).join('')}` : '');
+}
+$('#queue-list').addEventListener('click', (e) => {
+  const rm = e.target.closest('[data-qrm]');
+  if (rm) return player.removeAt(+rm.dataset.qrm);
+});
+$('#queue-list').addEventListener('dblclick', (e) => {
+  const it = e.target.closest('[data-q]');
+  if (it) player.playAt(+it.dataset.q);
+});
+$('#queue-clear').onclick = () => player.clearUpcoming();
+
+// ---------------------------------------------------------------- output popover
+const pop = $('#output-pop');
+$('#btn-output').onclick = guard(async (e) => {
+  e.stopPropagation();
+  if (!pop.hidden) return void (pop.hidden = true);
+  pop.hidden = false;
+  pop.innerHTML = '<div class="spinner" style="margin:20px auto"></div>';
+  const s = state.settings;
+  const [devices, spDevices] = await Promise.all([
+    api.engine.devices().catch(() => []),
+    state.sp.connected ? api.spotify.devices().catch(() => []) : Promise.resolve(null)
+  ]);
+  const o = player.engineStatus?.output;
+  pop.innerHTML = `
+    <div class="pop-title">Output · your music & SoundCloud</div>
+    <button class="pop-item${!s.outputDevice ? ' selected' : ''}" data-out="">System default</button>
+    ${devices.map((d) => `<button class="pop-item${s.outputDevice === d.name ? ' selected' : ''}" data-out="${esc(d.name)}">${esc(d.name)}${d.isDefault ? '<small>default</small>' : ''}</button>`).join('')}
+    <label class="pop-item toggle"><input type="checkbox" id="pop-bp" ${s.bitPerfect ? 'checked' : ''}/> Bit-perfect mode</label>
+    ${o ? `<div class="pop-note">Now: ${esc(o.device)} · ${+(o.sampleRate / 1000).toFixed(1)} kHz · ${esc(o.format)} · ${esc(o.mode)}${o.resampled ? ' · resampled' : ''}</div>` : ''}
+    ${spDevices ? `<div class="pop-sep"></div><div class="pop-title">Spotify Connect device</div>
+      ${spDevices.length ? spDevices.map((d) => `<button class="pop-item${(player.spotifyDeviceId || '') === d.id || (!player.spotifyDeviceId && d.active) ? ' selected' : ''}" data-spdev="${esc(d.id)}">${esc(d.name)}<small>${esc(d.type)}</small></button>`).join('')
+        : '<div class="pop-note">No devices. Open the Spotify app on this computer.</div>'}
+      <button class="pop-item" data-spopen>Open Spotify app</button>
+      <div class="pop-note">For lossless: Spotify → Settings → Audio quality → Lossless.</div>` : ''}`;
+});
+pop.addEventListener('click', guard(async (e) => {
+  e.stopPropagation();
+  const out = e.target.closest('[data-out]');
+  if (out) {
+    await saveSettings({ outputDevice: out.dataset.out || null });
+    pop.hidden = true;
+    return toast(`Output: ${out.dataset.out || 'System default'}`, { ms: 2000 });
+  }
+  const sp = e.target.closest('[data-spdev]');
+  if (sp) {
+    player.spotifyDeviceId = sp.dataset.spdev;
+    await saveSettings({ spotifyDeviceId: sp.dataset.spdev });
+    pop.hidden = true;
+    return;
+  }
+  if (e.target.closest('[data-spopen]')) return api.openUrl('spotify:');
+}));
+pop.addEventListener('change', guard(async (e) => {
+  if (e.target.id === 'pop-bp') await saveSettings({ bitPerfect: e.target.checked });
+}));
+document.addEventListener('click', (e) => {
+  if (!pop.hidden && !e.target.closest('.popover-anchor')) pop.hidden = true;
+});
+
+// ---------------------------------------------------------------- menus & dialogs
+const menuEl = $('#menu');
+let menuDone = null;
+function openMenu(anchor, items) {
+  closeMenu(null);
+  menuEl.innerHTML = items
+    .map((it, i) => (it.sep ? '<div class="pop-sep"></div>' : `<button class="pop-item${it.accent ? ' accent' : ''}" data-mi="${i}">${esc(it.label)}${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</button>`))
+    .join('');
+  menuEl.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  const w = menuEl.offsetWidth, h = menuEl.offsetHeight;
+  menuEl.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
+  menuEl.style.top = `${r.bottom + 6 + h > innerHeight - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6}px`;
+  return new Promise((resolve) => {
+    menuDone = (v) => resolve(v);
+    menuEl.onclick = (e) => {
+      e.stopPropagation();
+      const b = e.target.closest('[data-mi]');
+      if (b) closeMenu(items[+b.dataset.mi].value);
+    };
+  });
+}
+function closeMenu(v) {
+  if (menuEl.hidden) return;
+  menuEl.hidden = true;
+  const d = menuDone;
+  menuDone = null;
+  d?.(v);
+}
+document.addEventListener('mousedown', (e) => {
+  if (!menuEl.hidden && !e.target.closest('#menu')) closeMenu(null);
+});
+
+function modal(html, setup) {
+  const back = $('#modal'), card = $('#modal-card');
+  card.innerHTML = html;
+  back.hidden = false;
+  return new Promise((resolve) => {
+    const done = (v) => {
+      back.hidden = true;
+      card.innerHTML = '';
+      document.removeEventListener('keydown', onKey, true);
+      resolve(v);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        done(null);
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    back.onmousedown = (e) => e.target === back && done(null);
+    card.querySelector('[data-cancel]')?.addEventListener('click', () => done(null));
+    setup(card, done);
+  });
+}
+function askText(title, { value = '', placeholder = '', ok = 'Save', note = '' } = {}) {
+  return modal(
+    `<h3>${esc(title)}</h3>${note ? `<p>${note}</p>` : ''}<input type="text" class="modal-input" value="${esc(value)}" placeholder="${esc(placeholder)}" />
+     <div class="modal-actions"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>${esc(ok)}</button></div>`,
+    (card, done) => {
+      const input = card.querySelector('input');
+      const submit = () => input.value.trim() && done(input.value.trim());
+      card.querySelector('[data-ok]').onclick = submit;
+      input.onkeydown = (e) => e.key === 'Enter' && submit();
+      setTimeout(() => (input.focus(), input.select()), 0);
+    }
+  );
+}
+function confirmDialog(title, text, { ok = 'OK', danger = false } = {}) {
+  return modal(
+    `<h3>${esc(title)}</h3><p>${text}</p>
+     <div class="modal-actions"><button class="btn" data-cancel>Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" data-ok>${esc(ok)}</button></div>`,
+    (card, done) => {
+      card.querySelector('[data-ok]').onclick = () => done(true);
+      setTimeout(() => card.querySelector('[data-ok]').focus(), 0);
+    }
+  ).then(Boolean);
+}
+
+// ---------------------------------------------------------------- mixes
+async function refreshMixes() {
+  state.mixes = await api.mixes.list();
+  renderNav();
+}
+listen('mixes://changed', () => refreshMixes().catch(() => {}));
+
+/** Mix tracks are snapshots; local ones are refreshed from the library (paths may have moved). */
+function restoreMixTrack(t) {
+  if (t.source !== 'local') return t;
+  const cur = state.local.find((l) => l.id === t.id);
+  return cur || { ...t, playable: false, unplayableReason: 'This file is no longer in your library.' };
+}
+
+async function newMix() {
+  const name = await askText('New mix', { placeholder: 'Late night', ok: 'Create', note: 'A mix can hold songs from Spotify, SoundCloud and your own files together.' });
+  if (!name) return null;
+  const m = await api.mixes.create(name).catch((e) => toast(e.message, { error: true }));
+  if (!m) return null;
+  await refreshMixes();
+  return m;
+}
+
+async function pickMix(anchor) {
+  const items = state.mixes.map((m) => ({ label: m.name, sub: `${m.count}`, value: m.id }));
+  if (items.length) items.push({ sep: true });
+  items.push({ label: 'New mix…', value: '__new', accent: true });
+  const v = await openMenu(anchor, items);
+  if (v === '__new') return (await newMix())?.id || null;
+  return v;
+}
+
+const addViewToMix = guard(async (btn) => {
+  const id = await pickMix(btn);
+  if (!id) return;
+  let tracks = visibleTracks().slice();
+  // Fetch the rest of a paged list (Spotify/SoundCloud) unless the user is filtering.
+  if (!state.filter && state.next != null && state.loader) {
+    const loader = state.loader, viewToken = state.viewToken;
+    const p = progressToast('Collecting songs…');
+    let next = state.next;
+    try {
+      while (next != null && tracks.length < 5000) {
+        const page = await loader(next);
+        tracks.push(...page.tracks);
+        next = page.next;
+        p.set(0.5, `Collecting songs… ${tracks.length}`);
+      }
+    } finally {
+      p.done('Done', 600);
+    }
+    if (viewToken === state.viewToken) {
+      state.tracks = tracks.slice();
+      state.next = next;
+      drawTracks();
+    }
+  }
+  const n = await api.mixes.add(id, tracks.filter(isPlayable));
+  const m = state.mixes.find((x) => x.id === id);
+  toast(`Added ${n} song${n === 1 ? '' : 's'} to ${m?.name || 'the mix'}${n < tracks.length ? ` (${tracks.length - n} already there or unplayable)` : ''}`);
+});
+
+const renameMix = guard(async () => {
+  const v = state.view;
+  const m = state.mixes.find((x) => x.id === v.id);
+  const name = await askText('Rename mix', { value: m?.name || v.name });
+  if (!name) return;
+  await api.mixes.rename(v.id, name);
+  await refreshMixes();
+  state.view = { ...v, name };
+  $('#view-header').innerHTML = header(VIEWS.mix(state.view));
+});
+
+const deleteMix = guard(async () => {
+  const v = state.view;
+  if (!(await confirmDialog('Delete this mix?', `“${esc(v.name)}” will be removed. The songs stay where they are.`, { ok: 'Delete', danger: true }))) return;
+  await api.mixes.remove(v.id);
+  await refreshMixes();
+  go({ type: 'local' });
+});
+
+// ---------------------------------------------------------------- matching songs across services
+const norm = (s) =>
+  String(s || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/\((feat|ft|with)[^)]*\)|\[(feat|ft|with)[^\]]*\]|\s(feat|ft)\.?\s.*$/g, '')
+    .replace(/\s-\s.*(remaster|version|edit|mix).*$/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+const firstArtist = (a) => norm(String(a || '').split(/,|&| x | and /i)[0]);
+
+function matchScore(want, c) {
+  const ta = norm(want.title), tb = norm(c.title);
+  const fa = firstArtist(want.artist), ab = norm(c.artist);
+  let score = 0;
+  if (ta && tb && ta === tb) score += 3;
+  else if (ta && tb && (ta.includes(tb) || tb.includes(ta))) score += 2;
+  if (fa && (ab.includes(fa) || norm(c.title).includes(fa))) score += 2;
+  if (want.durationMs && c.durationMs && Math.abs(want.durationMs - c.durationMs) < 6000) score += 1;
+  return score;
+}
+
+async function findOn(source, want) {
+  const q = `${want.title} ${String(want.artist || '').split(',')[0]}`.trim();
+  const res = source === 'spotify' ? await api.spotify.search(q) : await api.soundcloud.search(q);
+  let best = null, bestScore = 0;
+  for (const c of res.tracks) {
+    if (!isPlayable(c) || c.access === 'preview') continue;
+    const sc = matchScore(want, c);
+    if (sc > bestScore) [best, bestScore] = [c, sc];
+  }
+  return bestScore >= 4 ? best : null;
+}
+
+/** Turns a track someone else shared into one this computer can play, or null. */
+async function resolveForMe(t) {
+  if (!t) return null;
+  if (t.source === 'spotify' && state.sp.connected && t.uri) return t;
+  if (t.source === 'soundcloud' && state.sc.connected && t.urn && t.access !== 'blocked') return t;
+  const own = state.local.find((l) => l.playable !== false && matchScore(t, l) >= 5);
+  if (own) return own;
+  if (t.source !== 'spotify' && state.sp.connected) {
+    const m = await findOn('spotify', t).catch(() => null);
+    if (m) return m;
+  }
+  if (t.source !== 'soundcloud' && state.sc.connected) {
+    const m = await findOn('soundcloud', t).catch(() => null);
+    if (m) return m;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- listen together
+const groupPanel = $('#group-panel');
+const groupBody = $('#group-body');
+let localRelay = null; // { localUrl, lanUrl } once Tempo is hosting the relay itself
+
+function toggleGroupPanel(show = groupPanel.hidden) {
+  groupPanel.hidden = !show;
+  if (show) {
+    $('#queue-panel').hidden = true;
+    $('#btn-queue').classList.remove('on');
+  }
+  $('#btn-group').classList.toggle('on', show);
+  renderGroup();
+}
+$('#btn-group').onclick = () => toggleGroupPanel();
+$('#group-close').onclick = () => toggleGroupPanel(false);
+
+const STATUS = {
+  connecting: 'Connecting…',
+  live: 'In sync',
+  reconnecting: 'Reconnecting…',
+  'host-away': 'Host is offline, waiting for them',
+  error: 'Disconnected'
+};
+const srcName = { spotify: 'Spotify', soundcloud: 'SoundCloud', local: 'your library' };
+
+function memberList() {
+  if (!group.members.length) return '';
+  return `<div class="q-label">In this session · ${group.members.length}</div>
+    <div class="g-members">${group.members
+      .map((m) => `<div class="g-member"><span class="g-avatar">${esc((m.name || '?')[0].toUpperCase())}</span><span>${esc(m.name)}${m.id === group.clientId ? ' <small>(you)</small>' : ''}</span>${m.role === 'host' ? '<span class="badge hq">Host</span>' : ''}</div>`)
+      .join('')}</div>`;
+}
+
+function renderGroup() {
+  document.body.classList.toggle('guest', group.role === 'guest');
+  $('#btn-group').classList.toggle('live', group.active);
+  if (groupPanel.hidden) return;
+  const s = state.settings;
+
+  if (!group.active) {
+    const where = s.relayUrl ? 'relay' : 'local';
+    groupBody.innerHTML = `
+      <div class="g-section">
+        <h4>Start a session</h4>
+        <p class="g-note">Friends open your link and hear what you play, in sync, on their own accounts. You stay in control; they can add songs to your queue.</p>
+        <label class="g-label">Your name</label>
+        <input class="g-input" id="g-name" value="${esc(s.groupName)}" placeholder="e.g. Ben" />
+        <label class="g-label">Connect through</label>
+        <label class="g-radio"><input type="radio" name="g-where" value="relay" ${where === 'relay' ? 'checked' : ''}/> <span>Relay server<small>Works anywhere. Deploy the free one from the README.</small></span></label>
+        <input class="g-input" id="g-relay" value="${esc(s.relayUrl)}" placeholder="https://tempo-relay.onrender.com" spellcheck="false" />
+        <label class="g-radio"><input type="radio" name="g-where" value="local" ${where === 'local' ? 'checked' : ''}/> <span>This computer<small>For friends on your Wi-Fi, or with port ${43118} forwarded to this PC.</small></span></label>
+        <button class="btn primary g-wide" data-g="start">${I.users}Start session</button>
+      </div>
+      <div class="g-section">
+        <h4>Join a session</h4>
+        <input class="g-input" id="g-invite" placeholder="Paste an invite link" spellcheck="false" />
+        <button class="btn g-wide" data-g="join">Join</button>
+      </div>
+      ${group.error ? `<p class="g-error">${esc(group.error)}</p>` : ''}`;
+    return;
+  }
+
+  const status = `<div class="g-status ${group.status}"><i></i>${esc(STATUS[group.status] || group.status)}</div>`;
+
+  if (group.role === 'host') {
+    const link = group.inviteLink;
+    const usingLocal = localRelay && group.relay === localRelay.lanUrl;
+    groupBody.innerHTML = `
+      ${status}
+      <div class="g-code" title="Session code">${esc(group.room)}</div>
+      <div class="copy g-link"><code>${esc(link)}</code><button class="icon-btn" data-copy="${esc(link)}" title="Copy invite link">${I.copy}</button></div>
+      <p class="g-note">Send this link to your friends. They'll need Tempo installed. Spotify songs play on each person's own Spotify (Premium). Your local files play from their library if they have the song, otherwise Tempo finds it on their Spotify or SoundCloud.</p>
+      ${usingLocal ? `<p class="g-note warn">This link works for people on your network. For friends elsewhere, forward TCP port ${localRelay.port} on your router to this PC and swap the address for your public IP, or use a relay server.</p>` : ''}
+      <label class="toggle"><input type="checkbox" id="g-allow" ${s.groupAllowSuggestions ? 'checked' : ''}/> Let listeners add songs to your queue</label>
+      ${memberList()}
+      <button class="btn danger g-wide" data-g="leave">End session</button>`;
+    return;
+  }
+
+  // guest
+  const m = group.latest;
+  const host = group.hostName || 'the host';
+  const tr = m?.track;
+  const via = group.playingAs && tr && group.playingAs.source !== tr.source ? `Playing from ${srcName[group.playingAs.source]} (matched)` : '';
+  let unavailable = '';
+  if (group.unavailable) {
+    const t = group.unavailable;
+    const need = t.source === 'spotify' ? 'Connect Spotify in Settings to hear Spotify songs.' : t.source === 'soundcloud' ? 'Connect SoundCloud or Spotify in Settings to hear this.' : 'Connect Spotify in Settings so Tempo can find this song for you.';
+    unavailable = `<p class="g-note warn">Can't play “${esc(t.title)}” here. ${need}</p>`;
+  }
+  const hostApp = group.hostMeta.spotifyClientId && !state.sp.connected
+    ? `<div class="g-note">To hear Spotify songs, connect your Spotify. You can use ${esc(host)}'s Spotify app ID; they need to add your Spotify email under <b>User Management</b> in their Spotify developer dashboard.
+         <div class="status-line"><button class="btn" data-g="use-host-app">Use ${esc(host)}'s app ID</button></div></div>`
+    : '';
+  const upcoming = (m?.upcoming || []).slice(0, 12);
+  groupBody.innerHTML = `
+    ${status}
+    <div class="g-host">Listening with <b>${esc(host)}</b></div>
+    ${tr ? `<div class="g-now"><div class="r-art" style="background-image:${cssUrl(tr.artwork)}"></div><div class="q-text"><div class="q-title">${esc(tr.title)}</div><div class="q-artist">${esc(tr.artist)}</div>${via ? `<div class="g-via">${esc(via)}</div>` : ''}</div></div>` : '<p class="g-note">Nothing playing yet.</p>'}
+    ${unavailable}${hostApp}
+    ${upcoming.length ? `<div class="q-label">Up next</div>${upcoming.map((t) => `<div class="q-item"><div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div><div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}</div></div></div>`).join('')}` : ''}
+    ${group.hostMeta.allowSuggestions !== false ? `<p class="g-note">Press ${I.queue} on any song to add it to ${esc(host)}'s queue.</p>` : ''}
+    ${memberList()}
+    <button class="btn g-wide" data-g="leave">Leave session</button>`;
+}
+
+group.addEventListener('change', renderGroup);
+group.addEventListener('fatal', (e) => toast(e.detail, { error: true, ms: 7000 }));
+group.addEventListener('ended', () => toast(`${group.hostName || 'The host'} ended the session`));
+group.addEventListener('suggest', guard(async (e) => {
+  const { track, from } = e.detail;
+  if (!state.settings.groupAllowSuggestions || !track) return;
+  const t = await resolveForMe(track);
+  if (!t) return toast(`${from?.name || 'Someone'} suggested “${track.title}”, but it isn't available on your accounts.`, { ms: 6000 });
+  player.addToQueue(t);
+  toast(`${from?.name || 'A listener'} added “${t.title}” to the queue`);
+}));
+
+async function suggestToHost(t) {
+  try {
+    group.suggest(t);
+    toast(`Sent “${t.title}” to ${group.hostName || 'the host'}`, { ms: 2500 });
+  } catch (e) {
+    toast(e.message, { error: true });
+  }
+}
+
+async function ensureName() {
+  let name = (state.settings.groupName || '').trim();
+  if (!name) {
+    name = await askText('What should others see as your name?', { placeholder: 'e.g. Ben', ok: 'Continue' });
+    if (!name) return null;
+    await saveSettings({ groupName: name });
+  }
+  return name;
+}
+
+groupBody.addEventListener('change', guard(async (e) => {
+  if (e.target.id === 'g-allow') {
+    await saveSettings({ groupAllowSuggestions: e.target.checked });
+    group.setAllowSuggestions(e.target.checked);
+  }
+  if (e.target.id === 'g-name') await saveSettings({ groupName: e.target.value.trim() });
+  if (e.target.id === 'g-relay') await saveSettings({ relayUrl: e.target.value.trim().replace(/\/+$/, '') });
+}));
+
+groupBody.addEventListener('click', guard(async (e) => {
+  const copy = e.target.closest('[data-copy]');
+  if (copy) {
+    await navigator.clipboard.writeText(copy.dataset.copy).catch(() => {});
+    return toast('Invite link copied', { ms: 1500 });
+  }
+  const b = e.target.closest('[data-g]');
+  if (!b) return;
+  const what = b.dataset.g;
+  if (what === 'start') {
+    const nameInput = $('#g-name');
+    if (nameInput?.value.trim()) await saveSettings({ groupName: nameInput.value.trim() });
+    const relayInput = $('#g-relay')?.value.trim().replace(/\/+$/, '') || '';
+    if (relayInput !== state.settings.relayUrl) await saveSettings({ relayUrl: relayInput });
+    const name = await ensureName();
+    if (!name) return;
+    const where = groupBody.querySelector('input[name="g-where"]:checked')?.value || 'relay';
+    let relay = relayInput;
+    if (where === 'local') {
+      localRelay = await api.group.hostLocal();
+      relay = localRelay.lanUrl || localRelay.localUrl;
+    } else if (!relay) {
+      return toast('Enter your relay server address, or choose “This computer”.', { error: true });
+    }
+    group.error = '';
+    group.hostSpotifyClientId = state.settings.spotifyClientId || '';
+    group.start({ relay, name, allowSuggestions: state.settings.groupAllowSuggestions });
+  }
+  if (what === 'join') {
+    const text = $('#g-invite').value;
+    await joinFromInvite(text);
+  }
+  if (what === 'leave') {
+    if (group.role === 'host' && !(await confirmDialog('End the session?', 'Everyone listening along will be disconnected.', { ok: 'End session', danger: true }))) return;
+    group.leave();
+  }
+  if (what === 'use-host-app') {
+    await saveSettings({ spotifyClientId: group.hostMeta.spotifyClientId });
+    go({ type: 'settings' });
+    toast('App ID filled in. Press Connect Spotify.', { ms: 4000 });
+  }
+}));
+
+async function joinFromInvite(text) {
+  const inv = parseInvite(text, state.settings.relayUrl);
+  if (!inv) return toast('That doesn’t look like a Tempo invite link.', { error: true });
+  if (group.active) {
+    const msg = group.role === 'host' ? 'This ends the session you are hosting.' : 'You’ll leave the current session.';
+    if (!(await confirmDialog('Join another session?', msg, { ok: 'Join' }))) return;
+    group.leave();
+  }
+  const name = await ensureName();
+  if (!name) return;
+  group.error = '';
+  group.join({ relay: inv.relay, room: inv.room, name });
+  if (groupPanel.hidden) toggleGroupPanel(true);
+}
+
+async function handleInvite(url) {
+  const inv = parseInvite(url);
+  if (!inv) return;
+  if (group.role === 'guest' && group.room === inv.room) return toggleGroupPanel(true);
+  let host = inv.relay;
+  try {
+    host = new URL(inv.relay).host;
+  } catch { /* keep as is */ }
+  if (!group.active && !(await confirmDialog('Join a listening session?', `Session <b>${esc(inv.room)}</b> on ${esc(host)}. You'll hear what the host plays, in sync.`, { ok: 'Join' }))) return;
+  await joinFromInvite(url);
+}
+listen('group://link', async () => {
+  const link = await api.group.takeLink().catch(() => null);
+  if (link) handleInvite(link);
+});
+
+// ---------------------------------------------------------------- keyboard
+document.addEventListener('keydown', (e) => {
+  if (e.target.matches('input, textarea')) return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    player.toggle();
+  } else if (e.code === 'ArrowRight' && (e.ctrlKey || e.metaKey)) player.next();
+  else if (e.code === 'ArrowLeft' && (e.ctrlKey || e.metaKey)) player.prev();
+  else if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
+    e.preventDefault();
+    $('#search').focus();
+  }
+});
+
+// ---------------------------------------------------------------- boot
+(async function boot() {
+  await refreshSettings();
+  document.body.classList.add(state.settings.platform === 'macos' ? 'darwin' : state.settings.platform);
+  player.volume = state.settings.volume ?? 1;
+  player.spotifyDeviceId = state.settings.spotifyDeviceId || '';
+  vol.value = Math.round(player.volume * 100);
+  setRange(vol, vol.value, 100);
+  state.local = (await api.library.list()).map(localNorm);
+  state.mixes = await api.mixes.list().catch(() => []);
+  go({ type: 'local' });
+  refreshServices();
+  const link = await api.group.takeLink().catch(() => null);
+  if (link) handleInvite(link);
+})().catch((e) => toast(`Startup failed: ${e.message}`, { error: true, ms: 10000 }));

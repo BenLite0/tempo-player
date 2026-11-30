@@ -1,0 +1,141 @@
+//! Settings (JSON in the app config dir) and OAuth tokens (OS keychain, file fallback).
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub spotify_client_id: String,
+    pub soundcloud_client_id: String,
+    pub soundcloud_client_secret: String,
+    pub library_dir: String,
+    pub watched_folders: Vec<String>,
+    pub prefer_soundcloud_originals: bool,
+    pub spotify_device_id: String,
+    pub volume: f32,
+    /// None = system default output
+    pub output_device: Option<String>,
+    /// Exclusive / native-sample-rate output with no software processing.
+    pub bit_perfect: bool,
+    /// Name shown to others in a group listening session.
+    pub group_name: String,
+    /// Group listening relay server (e.g. https://tempo-relay.onrender.com).
+    pub relay_url: String,
+    /// Whether people listening along may add songs to the host's queue.
+    pub group_allow_suggestions: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            spotify_client_id: String::new(),
+            soundcloud_client_id: String::new(),
+            soundcloud_client_secret: String::new(),
+            library_dir: String::new(),
+            watched_folders: vec![],
+            prefer_soundcloud_originals: true,
+            spotify_device_id: String::new(),
+            volume: 1.0,
+            output_device: None,
+            bit_perfect: true,
+            group_name: String::new(),
+            relay_url: String::new(),
+            group_allow_suggestions: true,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(path: &Path, default_library: PathBuf) -> Self {
+        let mut s: Settings =
+            std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        if s.library_dir.is_empty() {
+            s.library_dir = default_library.to_string_lossy().into_owned();
+        }
+        s
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        write_atomic(path, serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?)
+    }
+}
+
+pub fn write_atomic(path: &Path, data: Vec<u8>) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Token {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    /// unix millis
+    pub expires_at: u64,
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Stores tokens in the OS credential store (Keychain / Credential Manager / Secret Service).
+/// Falls back to a file in the app data dir if no credential store is available (e.g. headless Linux).
+pub struct TokenStore {
+    fallback_dir: PathBuf,
+}
+
+const KEYRING_SERVICE: &str = "app.tempo.player";
+
+impl TokenStore {
+    pub fn new(fallback_dir: PathBuf) -> Self {
+        Self { fallback_dir }
+    }
+
+    fn fallback_file(&self, service: &str) -> PathBuf {
+        self.fallback_dir.join(format!("token-{service}.json"))
+    }
+
+    pub fn get(&self, service: &str) -> Option<Token> {
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, service) {
+            if let Ok(s) = entry.get_password() {
+                if let Ok(t) = serde_json::from_str(&s) {
+                    return Some(t);
+                }
+            }
+        }
+        std::fs::read_to_string(self.fallback_file(service)).ok().and_then(|s| serde_json::from_str(&s).ok())
+    }
+
+    pub fn set(&self, service: &str, token: Option<&Token>) {
+        let entry = keyring::Entry::new(KEYRING_SERVICE, service).ok();
+        match token {
+            Some(t) => {
+                let json = serde_json::to_string(t).unwrap_or_default();
+                let stored = entry.as_ref().map(|e| e.set_password(&json).is_ok()).unwrap_or(false);
+                if stored {
+                    let _ = std::fs::remove_file(self.fallback_file(service));
+                } else {
+                    let _ = write_atomic(&self.fallback_file(service), json.into_bytes());
+                    restrict_permissions(&self.fallback_file(service));
+                }
+            }
+            None => {
+                if let Some(e) = entry {
+                    let _ = e.delete_credential();
+                }
+                let _ = std::fs::remove_file(self.fallback_file(service));
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn restrict_permissions(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));
+}
+#[cfg(not(unix))]
+fn restrict_permissions(_p: &Path) {}

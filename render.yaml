@@ -1,0 +1,13 @@
+# One-click deploy of the group-listening relay on Render's free tier:
+# Render dashboard → New → Blueprint → pick this repo.
+services:
+  - type: web
+    name: tempo-relay
+    runtime: docker
+    rootDir: relay
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DOWNLOAD_URL
+        value: https://github.com/BenLite0/tempo-player/releases/latest

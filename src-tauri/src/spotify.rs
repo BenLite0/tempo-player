@@ -1,0 +1,357 @@
+//! Spotify: library + search from the Web API, playback via **Spotify Connect**.
+//!
+//! Spotify's Lossless tier (FLAC up to 24-bit/44.1 kHz, Premium) is DRM-protected and only decoded
+//! by Spotify's own apps/devices. Tempo tells one of your Spotify devices (normally the Spotify
+//! desktop app on this computer, with Audio quality set to Lossless) what to play, and shows it in
+//! one unified queue. Uses the post-February-2026 Development Mode endpoints.
+use crate::oauth;
+use crate::settings::{now_ms, Token};
+use crate::state::AppState;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::AppHandle;
+
+const API: &str = "https://api.spotify.com/v1";
+const ACCOUNTS: &str = "https://accounts.spotify.com";
+pub const CALLBACK: &str = "/spotify/callback";
+const SCOPES: &str = "user-library-read playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-read-currently-playing user-read-private";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub id: String,
+    pub source: &'static str,
+    pub uri: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: u64,
+    pub artwork: String,
+    pub quality: String,
+    pub link: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page<T> {
+    pub tracks: Vec<T>,
+    pub next: Option<Value>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playlist {
+    pub id: String,
+    pub name: String,
+    pub count: Option<u64>,
+    pub artwork: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub connected: bool,
+    pub name: Option<String>,
+    pub error: Option<String>,
+}
+
+fn client_id(st: &AppState) -> Result<String, String> {
+    let id = st.settings().spotify_client_id.clone();
+    if id.is_empty() {
+        return Err("Add your Spotify Client ID in Settings first.".into());
+    }
+    Ok(id)
+}
+
+async fn token_request(st: &AppState, form: &[(&str, &str)]) -> Result<Value, String> {
+    let res = st.http.post(format!("{ACCOUNTS}/api/token")).form(form).send().await.map_err(|e| e.to_string())?;
+    let ok = res.status().is_success();
+    let v: Value = res.json().await.unwrap_or(Value::Null);
+    if !ok {
+        return Err(format!(
+            "Spotify auth error: {}",
+            v["error_description"].as_str().or(v["error"].as_str()).unwrap_or("unknown")
+        ));
+    }
+    Ok(v)
+}
+
+fn save_token(st: &AppState, v: &Value, previous_refresh: Option<String>) -> Token {
+    let t = Token {
+        access_token: v["access_token"].as_str().unwrap_or_default().to_string(),
+        refresh_token: v["refresh_token"].as_str().map(String::from).or(previous_refresh),
+        expires_at: now_ms() + v["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60) * 1000,
+    };
+    st.tokens.set("spotify", Some(&t));
+    t
+}
+
+pub async fn login(app: &AppHandle, st: &AppState) -> Result<Status, String> {
+    let cid = client_id(st)?;
+    let auth =
+        oauth::authorize(app, &format!("{ACCOUNTS}/authorize"), &[("client_id", &cid), ("scope", SCOPES)], CALLBACK)
+            .await?;
+    let v = token_request(
+        st,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &auth.code),
+            ("redirect_uri", &auth.redirect_uri),
+            ("client_id", &cid),
+            ("code_verifier", &auth.verifier),
+        ],
+    )
+    .await?;
+    save_token(st, &v, None);
+    Ok(status(st).await)
+}
+
+pub fn logout(st: &AppState) {
+    st.tokens.set("spotify", None);
+}
+
+async fn access_token(st: &AppState) -> Result<String, String> {
+    let _guard = st.sp_refresh.lock().await;
+    let t = st.tokens.get("spotify").ok_or("Spotify is not connected.")?;
+    if now_ms() < t.expires_at {
+        return Ok(t.access_token);
+    }
+    let refresh = t.refresh_token.clone().ok_or("Spotify session expired — reconnect in Settings.")?;
+    let cid = client_id(st)?;
+    let v =
+        token_request(st, &[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &cid)]).await?;
+    Ok(save_token(st, &v, Some(refresh)).access_token)
+}
+
+fn expire(st: &AppState) {
+    if let Some(mut t) = st.tokens.get("spotify") {
+        t.expires_at = 0;
+        st.tokens.set("spotify", Some(&t));
+    }
+}
+
+async fn api(
+    st: &AppState,
+    method: reqwest::Method,
+    path: &str,
+    query: &[(&str, String)],
+    body: Option<Value>,
+) -> Result<Value, String> {
+    for attempt in 0..2 {
+        let mut req =
+            st.http.request(method.clone(), format!("{API}{path}")).bearer_auth(access_token(st).await?).query(query);
+        req = match &body {
+            Some(b) => req.json(b),
+            None if method != reqwest::Method::GET => req.header("Content-Length", "0"),
+            None => req,
+        };
+        let res = req.send().await.map_err(|e| e.to_string())?;
+        let status = res.status().as_u16();
+        if status == 401 && attempt == 0 {
+            expire(st);
+            continue;
+        }
+        if status == 429 && attempt == 0 {
+            let wait = res
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1u64);
+            tokio::time::sleep(std::time::Duration::from_secs(wait.min(10))).await;
+            continue;
+        }
+        if status == 204 || status == 202 {
+            return Ok(Value::Null);
+        }
+        let text = res.text().await.unwrap_or_default();
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if !(200..300).contains(&status) {
+            let msg = v["error"]["message"].as_str().unwrap_or("request failed").to_string();
+            if path.starts_with("/me/player") && status == 404 {
+                return Err("No active Spotify device. Open the Spotify app and choose it under Output.".into());
+            }
+            if path.starts_with("/me/player") && status == 403 {
+                return Err(format!(
+                    "Spotify refused playback control ({msg}). Spotify Connect control requires Premium."
+                ));
+            }
+            return Err(format!("Spotify: {msg}"));
+        }
+        return Ok(v);
+    }
+    Err("Spotify: request failed".into())
+}
+
+fn norm_track(t: &Value) -> Option<Track> {
+    if t["type"].as_str() != Some("track") || t["id"].as_str().is_none() {
+        return None; // podcasts, local Spotify files
+    }
+    Some(Track {
+        id: format!("sp:{}", t["id"].as_str()?),
+        source: "spotify",
+        uri: t["uri"].as_str()?.to_string(),
+        title: t["name"].as_str().unwrap_or_default().to_string(),
+        artist: t["artists"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", "))
+            .unwrap_or_default(),
+        album: t["album"]["name"].as_str().unwrap_or_default().to_string(),
+        duration_ms: t["duration_ms"].as_u64().unwrap_or(0),
+        artwork: t["album"]["images"][0]["url"].as_str().unwrap_or_default().to_string(),
+        quality: "Spotify Connect".into(),
+        link: t["external_urls"]["spotify"].as_str().unwrap_or_default().to_string(),
+    })
+}
+
+pub async fn status(st: &AppState) -> Status {
+    if st.tokens.get("spotify").is_none() {
+        return Status { connected: false, name: None, error: None };
+    }
+    match api(st, reqwest::Method::GET, "/me", &[], None).await {
+        Ok(me) => Status {
+            connected: true,
+            name: me["display_name"].as_str().or(me["id"].as_str()).map(String::from),
+            error: None,
+        },
+        Err(e) => Status { connected: false, name: None, error: Some(e) },
+    }
+}
+
+fn offset_of(cursor: Option<Value>) -> u64 {
+    cursor.and_then(|c| c.as_u64()).unwrap_or(0)
+}
+
+pub async fn saved(st: &AppState, cursor: Option<Value>) -> Result<Page<Track>, String> {
+    let offset = offset_of(cursor);
+    let v =
+        api(st, reqwest::Method::GET, "/me/tracks", &[("limit", "50".into()), ("offset", offset.to_string())], None)
+            .await?;
+    Ok(Page {
+        tracks: v["items"].as_array().into_iter().flatten().filter_map(|i| norm_track(&i["track"])).collect(),
+        next: (!v["next"].is_null()).then(|| json!(offset + 50)),
+    })
+}
+
+pub async fn playlists(st: &AppState) -> Result<Vec<Playlist>, String> {
+    let mut out = vec![];
+    let mut offset = 0u64;
+    loop {
+        let v = api(
+            st,
+            reqwest::Method::GET,
+            "/me/playlists",
+            &[("limit", "50".into()), ("offset", offset.to_string())],
+            None,
+        )
+        .await?;
+        for p in v["items"].as_array().into_iter().flatten() {
+            if p.is_null() {
+                continue;
+            }
+            out.push(Playlist {
+                id: p["id"].as_str().unwrap_or_default().to_string(),
+                name: p["name"].as_str().unwrap_or_default().to_string(),
+                // `tracks` was renamed to `items` in 2026; accept both
+                count: p["items"]["total"].as_u64().or(p["tracks"]["total"].as_u64()),
+                artwork: p["images"][0]["url"].as_str().unwrap_or_default().to_string(),
+            });
+        }
+        if v["next"].is_null() {
+            break;
+        }
+        offset += 50;
+    }
+    Ok(out)
+}
+
+pub async fn playlist(st: &AppState, id: &str, cursor: Option<Value>) -> Result<Page<Track>, String> {
+    let offset = offset_of(cursor);
+    let path = format!("/playlists/{}/items", url::form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>());
+    let v =
+        api(st, reqwest::Method::GET, &path, &[("limit", "50".into()), ("offset", offset.to_string())], None).await?;
+    Ok(Page {
+        tracks: v["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| norm_track(if i["item"].is_object() { &i["item"] } else { &i["track"] }))
+            .collect(),
+        next: (!v["next"].is_null()).then(|| json!(offset + 50)),
+    })
+}
+
+pub async fn search(st: &AppState, q: &str, cursor: Option<Value>) -> Result<Page<Track>, String> {
+    let offset = offset_of(cursor);
+    let v = api(
+        st,
+        reqwest::Method::GET,
+        "/search",
+        &[("q", q.into()), ("type", "track".into()), ("limit", "10".into()), ("offset", offset.to_string())],
+        None,
+    )
+    .await?;
+    Ok(Page {
+        tracks: v["tracks"]["items"].as_array().into_iter().flatten().filter_map(norm_track).collect(),
+        next: (!v["tracks"]["next"].is_null()).then(|| json!(offset + 10)),
+    })
+}
+
+// ---------- Spotify Connect ----------
+pub async fn devices(st: &AppState) -> Result<Value, String> {
+    let v = api(st, reqwest::Method::GET, "/me/player/devices", &[], None).await?;
+    Ok(json!(v["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| json!({
+            "id": d["id"], "name": d["name"], "type": d["type"],
+            "active": d["is_active"], "restricted": d["is_restricted"], "volume": d["volume_percent"]
+        }))
+        .collect::<Vec<_>>()))
+}
+
+fn dev(device_id: &Option<String>) -> Vec<(&'static str, String)> {
+    device_id.iter().filter(|d| !d.is_empty()).map(|d| ("device_id", d.clone())).collect()
+}
+
+pub async fn play(
+    st: &AppState,
+    device_id: Option<String>,
+    uris: Vec<String>,
+    position_ms: Option<u64>,
+) -> Result<(), String> {
+    let body = json!({ "uris": uris, "position_ms": position_ms.unwrap_or(0) });
+    api(st, reqwest::Method::PUT, "/me/player/play", &dev(&device_id), Some(body)).await.map(|_| ())
+}
+pub async fn resume(st: &AppState, device_id: Option<String>) -> Result<(), String> {
+    api(st, reqwest::Method::PUT, "/me/player/play", &dev(&device_id), None).await.map(|_| ())
+}
+pub async fn pause(st: &AppState, device_id: Option<String>) -> Result<(), String> {
+    api(st, reqwest::Method::PUT, "/me/player/pause", &dev(&device_id), None).await.map(|_| ())
+}
+pub async fn seek(st: &AppState, ms: u64, device_id: Option<String>) -> Result<(), String> {
+    let mut q = dev(&device_id);
+    q.push(("position_ms", ms.to_string()));
+    api(st, reqwest::Method::PUT, "/me/player/seek", &q, None).await.map(|_| ())
+}
+pub async fn volume(st: &AppState, percent: u8, device_id: Option<String>) -> Result<(), String> {
+    let mut q = dev(&device_id);
+    q.push(("volume_percent", percent.min(100).to_string()));
+    api(st, reqwest::Method::PUT, "/me/player/volume", &q, None).await.map(|_| ())
+}
+
+pub async fn state(st: &AppState) -> Result<Value, String> {
+    let v = api(st, reqwest::Method::GET, "/me/player", &[], None).await?;
+    if v.is_null() {
+        return Ok(Value::Null);
+    }
+    Ok(json!({
+        "isPlaying": v["is_playing"],
+        "progressMs": v["progress_ms"],
+        "uri": v["item"]["uri"],
+        "durationMs": v["item"]["duration_ms"],
+        "deviceId": v["device"]["id"],
+        "deviceName": v["device"]["name"],
+    }))
+}

@@ -1,0 +1,455 @@
+//! Room bookkeeping, kept separate from the WebSocket glue so it can be unit-tested.
+//!
+//! The relay never interprets playback. It keeps a few things per room: who is in it, the host's
+//! latest `state` and `meta` messages (replayed to anyone who joins late), and a clock that all
+//! members sync to with `ping`/`pong`. Everything else is forwarded.
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedSender;
+
+pub const MAX_ROOMS: usize = 2000;
+pub const MAX_MEMBERS: usize = 32;
+pub const MAX_MESSAGE: usize = 256 * 1024;
+/// A room whose host has gone is kept this long so the host can reconnect.
+pub const HOST_GRACE: Duration = Duration::from_secs(30 * 60);
+/// A room with nobody in it is kept this long.
+pub const EMPTY_GRACE: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    Host,
+    Guest,
+}
+
+impl Role {
+    fn as_str(self) -> &'static str {
+        match self {
+            Role::Host => "host",
+            Role::Guest => "guest",
+        }
+    }
+}
+
+pub trait Outbox: Send {
+    /// Returns false if the connection is gone.
+    fn push(&self, msg: String) -> bool;
+}
+
+impl Outbox for UnboundedSender<String> {
+    fn push(&self, msg: String) -> bool {
+        self.send(msg).is_ok()
+    }
+}
+
+struct Member {
+    id: String,
+    name: String,
+    role: Role,
+    conn: u64,
+    out: Box<dyn Outbox>,
+}
+
+struct Room {
+    secret: String,
+    members: Vec<Member>,
+    last_state: Option<String>,
+    last_meta: Option<String>,
+    host_gone_since: Option<Instant>,
+    empty_since: Option<Instant>,
+}
+
+impl Room {
+    fn host_online(&self) -> bool {
+        self.members.iter().any(|m| m.role == Role::Host)
+    }
+
+    fn roster(&self) -> String {
+        let members: Vec<Value> =
+            self.members.iter().map(|m| json!({ "id": m.id, "name": m.name, "role": m.role.as_str() })).collect();
+        json!({ "t": "members", "members": members, "hostOnline": self.host_online() }).to_string()
+    }
+
+    fn send_all(&self, msg: &str, except: Option<u64>) {
+        for m in &self.members {
+            if Some(m.conn) != except {
+                m.out.push(msg.to_string());
+            }
+        }
+    }
+
+    fn send_role(&self, role: Role, msg: &str) {
+        for m in self.members.iter().filter(|m| m.role == role) {
+            m.out.push(msg.to_string());
+        }
+    }
+}
+
+pub struct JoinRequest {
+    pub room: String,
+    pub role: Role,
+    pub id: String,
+    pub name: String,
+    pub secret: String,
+}
+
+#[derive(Default)]
+pub struct Hub {
+    rooms: Mutex<HashMap<String, Room>>,
+    next_conn: Mutex<u64>,
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+pub fn valid_room_code(code: &str) -> bool {
+    (4..=16).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn clean_name(name: &str) -> String {
+    let n: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+    let n = n.trim();
+    if n.is_empty() {
+        "Listener".into()
+    } else {
+        n.to_string()
+    }
+}
+
+fn error(code: &str, message: &str) -> String {
+    json!({ "t": "error", "code": code, "message": message }).to_string()
+}
+
+impl Hub {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a connection to a room. Returns the connection serial, or an error message (already
+    /// formatted as an `error` frame) to send before closing.
+    pub fn join(&self, req: JoinRequest, out: Box<dyn Outbox>) -> Result<u64, String> {
+        let room_code = req.room.to_ascii_uppercase();
+        if !valid_room_code(&room_code) {
+            return Err(error("bad-room", "That room code isn't valid."));
+        }
+        let conn = {
+            let mut n = self.next_conn.lock().unwrap();
+            *n += 1;
+            *n
+        };
+        let id = if req.id.is_empty() || req.id.len() > 64 { format!("c{conn}") } else { req.id.clone() };
+        let name = clean_name(&req.name);
+
+        let mut rooms = self.rooms.lock().unwrap();
+        if !rooms.contains_key(&room_code) {
+            if req.role != Role::Host {
+                return Err(error("no-room", "That listening session doesn't exist or has ended."));
+            }
+            if req.secret.len() < 16 {
+                return Err(error("bad-secret", "Host secret is too short."));
+            }
+            if rooms.len() >= MAX_ROOMS {
+                return Err(error("full", "This relay is at capacity. Try again later."));
+            }
+            rooms.insert(
+                room_code.clone(),
+                Room {
+                    secret: req.secret.clone(),
+                    members: vec![],
+                    last_state: None,
+                    last_meta: None,
+                    host_gone_since: None,
+                    empty_since: None,
+                },
+            );
+        }
+        let room = rooms.get_mut(&room_code).expect("room exists");
+
+        if req.role == Role::Host && room.secret != req.secret {
+            return Err(error("bad-secret", "Only the person who started this session can host it."));
+        }
+        // Same client reconnecting: replace its old connection. A new host replaces the old host.
+        room.members.retain(|m| m.id != id && !(req.role == Role::Host && m.role == Role::Host));
+        if room.members.len() >= MAX_MEMBERS {
+            return Err(error("full", "This listening session is full."));
+        }
+
+        let welcome = json!({
+            "t": "welcome",
+            "you": id,
+            "role": req.role.as_str(),
+            "room": room_code,
+            "s": now_ms(),
+            "hostOnline": req.role == Role::Host || room.host_online(),
+        })
+        .to_string();
+        out.push(welcome);
+        if req.role == Role::Guest {
+            if let Some(m) = &room.last_meta {
+                out.push(m.clone());
+            }
+            if let Some(s) = &room.last_state {
+                out.push(s.clone());
+            }
+        }
+        room.members.push(Member { id, name, role: req.role, conn, out });
+        room.empty_since = None;
+        if req.role == Role::Host {
+            room.host_gone_since = None;
+            if room.members.len() > 1 {
+                room.send_role(Role::Guest, &json!({ "t": "host-back" }).to_string());
+            }
+        }
+        let roster = room.roster();
+        room.send_all(&roster, None);
+        Ok(conn)
+    }
+
+    pub fn leave(&self, room_code: &str, conn: u64) {
+        let room_code = room_code.to_ascii_uppercase();
+        let mut rooms = self.rooms.lock().unwrap();
+        let Some(room) = rooms.get_mut(&room_code) else { return };
+        let Some(pos) = room.members.iter().position(|m| m.conn == conn) else { return };
+        let gone = room.members.remove(pos);
+        if gone.role == Role::Host {
+            room.host_gone_since = Some(Instant::now());
+            room.send_all(&json!({ "t": "host-away" }).to_string(), None);
+        }
+        if room.members.is_empty() {
+            room.empty_since = Some(Instant::now());
+        }
+        let roster = room.roster();
+        room.send_all(&roster, None);
+    }
+
+    /// Handles one text frame from a member.
+    pub fn message(&self, room_code: &str, conn: u64, text: &str) {
+        if text.len() > MAX_MESSAGE {
+            return;
+        }
+        let Ok(Value::Object(mut msg)) = serde_json::from_str::<Value>(text) else { return };
+        let Some(kind) = msg.get("t").and_then(Value::as_str).map(String::from) else { return };
+        let room_code = room_code.to_ascii_uppercase();
+
+        let mut rooms = self.rooms.lock().unwrap();
+        let Some(room) = rooms.get_mut(&room_code) else { return };
+        let Some(me) = room.members.iter().find(|m| m.conn == conn) else { return };
+        let (role, my_id, my_name) = (me.role, me.id.clone(), me.name.clone());
+
+        if kind == "ping" {
+            let pong = json!({ "t": "pong", "c": msg.get("c").cloned().unwrap_or(Value::Null), "s": now_ms() });
+            me.out.push(pong.to_string());
+            return;
+        }
+
+        msg.insert("from".into(), json!({ "id": my_id, "name": my_name }));
+        msg.insert("s".into(), json!(now_ms()));
+        let stamped = Value::Object(msg.clone()).to_string();
+
+        match (role, kind.as_str()) {
+            (Role::Host, "state") => {
+                room.last_state = Some(stamped.clone());
+                room.send_role(Role::Guest, &stamped);
+            }
+            (Role::Host, "meta") => {
+                room.last_meta = Some(stamped.clone());
+                room.send_role(Role::Guest, &stamped);
+            }
+            (Role::Host, "end") => {
+                room.send_all(&stamped, Some(conn));
+                rooms.remove(&room_code);
+            }
+            (_, "rename") => {
+                if let Some(n) = msg.get("name").and_then(Value::as_str) {
+                    let n = clean_name(n);
+                    if let Some(m) = room.members.iter_mut().find(|m| m.conn == conn) {
+                        m.name = n;
+                    }
+                    let roster = room.roster();
+                    room.send_all(&roster, None);
+                }
+            }
+            (Role::Guest, "suggest") => room.send_role(Role::Host, &stamped),
+            (Role::Guest, "sync") => {
+                // A guest asking for the latest state, e.g. after a hiccup
+                if let (Some(s), Some(me)) = (&room.last_state, room.members.iter().find(|m| m.conn == conn)) {
+                    me.out.push(s.clone());
+                }
+            }
+            (_, "chat") | (_, "react") => room.send_all(&stamped, Some(conn)),
+            (Role::Host, "notice") => room.send_role(Role::Guest, &stamped),
+            _ => {}
+        }
+    }
+
+    /// Drops rooms that have been abandoned. Call periodically.
+    pub fn sweep(&self) {
+        let mut rooms = self.rooms.lock().unwrap();
+        rooms.retain(|_, r| {
+            let empty_expired = r.empty_since.is_some_and(|t| t.elapsed() > EMPTY_GRACE);
+            let host_expired = r.host_gone_since.is_some_and(|t| t.elapsed() > HOST_GRACE);
+            !(empty_expired || host_expired)
+        });
+    }
+
+    pub fn room_info(&self, room_code: &str) -> Option<Value> {
+        let rooms = self.rooms.lock().unwrap();
+        let r = rooms.get(&room_code.to_ascii_uppercase())?;
+        Some(json!({
+            "room": room_code.to_ascii_uppercase(),
+            "hostOnline": r.host_online(),
+            "listeners": r.members.len(),
+        }))
+    }
+
+    pub fn room_count(&self) -> usize {
+        self.rooms.lock().unwrap().len()
+    }
+}
+
+/// Used by tests and by anything wanting to inspect frames.
+pub fn parse(frame: &str) -> Map<String, Value> {
+    match serde_json::from_str(frame) {
+        Ok(Value::Object(m)) => m,
+        _ => Map::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    #[derive(Clone, Default)]
+    struct Inbox(Arc<StdMutex<Vec<String>>>);
+    impl Outbox for Inbox {
+        fn push(&self, msg: String) -> bool {
+            self.0.lock().unwrap().push(msg);
+            true
+        }
+    }
+    impl Inbox {
+        fn kinds(&self) -> Vec<String> {
+            self.0.lock().unwrap().iter().map(|f| parse(f)["t"].as_str().unwrap_or("").to_string()).collect()
+        }
+        fn last(&self, kind: &str) -> Option<Map<String, Value>> {
+            self.0.lock().unwrap().iter().rev().map(|f| parse(f)).find(|m| m["t"] == kind)
+        }
+        fn clear(&self) {
+            self.0.lock().unwrap().clear();
+        }
+    }
+
+    const SECRET: &str = "0123456789abcdef0123";
+
+    fn req(room: &str, role: Role, id: &str, secret: &str) -> JoinRequest {
+        JoinRequest { room: room.into(), role, id: id.into(), name: id.into(), secret: secret.into() }
+    }
+
+    #[test]
+    fn guest_cannot_create_room() {
+        let hub = Hub::new();
+        let err = hub.join(req("ABCD12", Role::Guest, "g", ""), Box::new(Inbox::default())).unwrap_err();
+        assert!(err.contains("no-room"));
+    }
+
+    #[test]
+    fn host_secret_is_enforced() {
+        let hub = Hub::new();
+        hub.join(req("ABCD12", Role::Host, "h", SECRET), Box::new(Inbox::default())).unwrap();
+        let err = hub.join(req("ABCD12", Role::Host, "x", "wrong-secret-wrong-secret"), Box::new(Inbox::default()));
+        assert!(err.unwrap_err().contains("bad-secret"));
+    }
+
+    #[test]
+    fn late_joiner_gets_latest_state_and_meta() {
+        let hub = Hub::new();
+        let host = Inbox::default();
+        let hc = hub.join(req("ROOM42", Role::Host, "h", SECRET), Box::new(host.clone())).unwrap();
+        hub.message("ROOM42", hc, r#"{"t":"meta","hostName":"Ben"}"#);
+        hub.message("ROOM42", hc, r#"{"t":"state","seq":1}"#);
+        hub.message("ROOM42", hc, r#"{"t":"state","seq":2}"#);
+
+        let guest = Inbox::default();
+        hub.join(req("room42", Role::Guest, "g", ""), Box::new(guest.clone())).unwrap();
+        assert_eq!(guest.kinds()[..3], ["welcome", "meta", "state"]);
+        assert_eq!(guest.last("state").unwrap()["seq"], 2);
+        assert_eq!(guest.last("members").unwrap()["members"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn routing() {
+        let hub = Hub::new();
+        let host = Inbox::default();
+        let g1 = Inbox::default();
+        let g2 = Inbox::default();
+        let hc = hub.join(req("ROOM42", Role::Host, "h", SECRET), Box::new(host.clone())).unwrap();
+        let c1 = hub.join(req("ROOM42", Role::Guest, "g1", ""), Box::new(g1.clone())).unwrap();
+        hub.join(req("ROOM42", Role::Guest, "g2", ""), Box::new(g2.clone())).unwrap();
+        for i in [&host, &g1, &g2] {
+            i.clear();
+        }
+
+        // guests can't publish state
+        hub.message("ROOM42", c1, r#"{"t":"state","seq":99}"#);
+        assert!(g2.kinds().is_empty() && host.kinds().is_empty());
+
+        // suggestions go only to the host, stamped with the sender
+        hub.message("ROOM42", c1, r#"{"t":"suggest","track":{"id":"sp:1"}}"#);
+        let s = host.last("suggest").unwrap();
+        assert_eq!(s["from"]["id"], "g1");
+        assert!(g2.kinds().is_empty());
+
+        // pong goes back to the sender only and carries the client's timestamp
+        hub.message("ROOM42", c1, r#"{"t":"ping","c":123}"#);
+        assert_eq!(g1.last("pong").unwrap()["c"], 123);
+        assert!(g2.last("pong").is_none());
+
+        // host state fans out to guests
+        hub.message("ROOM42", hc, r#"{"t":"state","seq":3}"#);
+        assert_eq!(g1.last("state").unwrap()["seq"], 3);
+        assert_eq!(g2.last("state").unwrap()["seq"], 3);
+        assert!(host.last("state").is_none());
+    }
+
+    #[test]
+    fn reconnect_replaces_old_connection() {
+        let hub = Hub::new();
+        let hc = hub.join(req("ROOM42", Role::Host, "h", SECRET), Box::new(Inbox::default())).unwrap();
+        let old = hub.join(req("ROOM42", Role::Guest, "g", ""), Box::new(Inbox::default())).unwrap();
+        let fresh = Inbox::default();
+        hub.join(req("ROOM42", Role::Guest, "g", ""), Box::new(fresh.clone())).unwrap();
+        // the stale connection closing must not remove the fresh one
+        hub.leave("ROOM42", old);
+        hub.message("ROOM42", hc, r#"{"t":"state","seq":7}"#);
+        assert_eq!(fresh.last("state").unwrap()["seq"], 7);
+        assert_eq!(hub.room_info("ROOM42").unwrap()["listeners"], 2);
+    }
+
+    #[test]
+    fn host_leaving_keeps_room_and_end_closes_it() {
+        let hub = Hub::new();
+        let g = Inbox::default();
+        let hc = hub.join(req("ROOM42", Role::Host, "h", SECRET), Box::new(Inbox::default())).unwrap();
+        hub.join(req("ROOM42", Role::Guest, "g", ""), Box::new(g.clone())).unwrap();
+        hub.leave("ROOM42", hc);
+        assert!(g.kinds().contains(&"host-away".to_string()));
+        assert_eq!(hub.room_info("ROOM42").unwrap()["hostOnline"], false);
+
+        let hc2 = hub.join(req("ROOM42", Role::Host, "h", SECRET), Box::new(Inbox::default())).unwrap();
+        assert!(g.kinds().contains(&"host-back".to_string()));
+        hub.message("ROOM42", hc2, r#"{"t":"end"}"#);
+        assert!(g.kinds().contains(&"end".to_string()));
+        assert!(hub.room_info("ROOM42").is_none());
+    }
+
+    #[test]
+    fn room_codes() {
+        assert!(valid_room_code("K7Q2MX"));
+        assert!(!valid_room_code("abc"));
+        assert!(!valid_room_code("K7Q2/X"));
+        assert!(!valid_room_code(&"A".repeat(17)));
+    }
+}

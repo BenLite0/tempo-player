@@ -1,0 +1,437 @@
+// Group listening ("Listen together").
+//
+// Everyone connects to a relay over a WebSocket. The host publishes its playback state (track,
+// playing/paused, position) stamped with the *relay's* clock; every guest keeps its own estimate
+// of the relay clock (NTP-style ping/pong), works out where the host is right now, and plays the
+// same thing from that point on its own accounts: Spotify on the guest's Spotify app, SoundCloud
+// through the guest's Tempo, local files from the guest's own library (or a Spotify/SoundCloud
+// match when the guest doesn't have the file).
+
+const now = () => performance.timeOrigin + performance.now();
+const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I/L
+const randomCode = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => ALPHABET[b % ALPHABET.length]).join('');
+const randomHex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, '0')).join('');
+
+// Fields of a track that are safe and useful to share. Never the host's file paths.
+const SHARED = ['id', 'source', 'uri', 'title', 'artist', 'album', 'durationMs', 'link', 'urn', 'permalink',
+  'originalFormat', 'originalPlayable', 'originalLossless', 'access', 'lossless', 'quality'];
+export function shareTrack(t) {
+  if (!t) return null;
+  const o = {};
+  for (const k of SHARED) if (t[k] !== undefined && t[k] !== null && t[k] !== '') o[k] = t[k];
+  if (typeof t.artwork === 'string' && /^https:\/\//.test(t.artwork)) o.artwork = t.artwork;
+  return o;
+}
+
+/** Parses an invite: https://relay/join/CODE, tempo://join?relay=..&room=.., or a bare code. */
+export function parseInvite(text, defaultRelay) {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'tempo:') {
+      const relay = u.searchParams.get('relay');
+      const room = u.searchParams.get('room');
+      if (relay && room) return { relay: relay.replace(/\/+$/, ''), room: room.toUpperCase() };
+      return null;
+    }
+    const m = u.pathname.match(/\/join\/([A-Za-z0-9]{4,16})\/?$/);
+    if ((u.protocol === 'https:' || u.protocol === 'http:') && m) return { relay: u.origin, room: m[1].toUpperCase() };
+  } catch { /* not a URL */ }
+  const code = s.replace(/[\s-]/g, '').toUpperCase();
+  if (/^[A-Z0-9]{4,16}$/.test(code) && defaultRelay) return { relay: defaultRelay.replace(/\/+$/, ''), room: code };
+  return null;
+}
+
+export class Group extends EventTarget {
+  /**
+   * @param player   the Player
+   * @param resolve  async (sharedTrack) => a playable track for this listener, or null
+   */
+  constructor(player, resolve) {
+    super();
+    this.player = player;
+    this.resolve = resolve;
+    this.clientId = randomHex(8);
+    this._reset();
+
+    // Host: publish whenever something a listener would notice changes.
+    const onChange = () => this.role === 'host' && this._schedulePublish();
+    for (const ev of ['track', 'state', 'seeked', 'queue']) player.addEventListener(ev, onChange);
+  }
+
+  _reset() {
+    this.role = null; // 'host' | 'guest'
+    this.relay = '';
+    this.room = '';
+    this.secret = '';
+    this.name = '';
+    this.members = [];
+    this.status = 'idle'; // idle | connecting | live | reconnecting | host-away | error
+    this.error = '';
+    this.hostName = '';
+    this.hostMeta = {};
+    this.latest = null; // host's latest state (guest)
+    this.followKey = null;
+    this.unavailable = null;
+    this.playingAs = null;
+    this._resolving = false;
+    this.allowSuggestions = true;
+    this._samples = [];
+    this.offset = 0; // relay clock - local clock (ms)
+    this.rtt = 0;
+    this._seq = 0;
+    this._lastFix = 0;
+    this._closing = false;
+    this._retries = 0;
+  }
+
+  get active() {
+    return !!this.role;
+  }
+  get inviteLink() {
+    return this.role ? `${this.relay}/join/${this.room}` : '';
+  }
+  serverNow() {
+    return now() + this.offset;
+  }
+
+  // ---------------------------------------------------------------- lifecycle
+  start({ relay, name, allowSuggestions = true }) {
+    if (this.role) this.leave();
+    this.role = 'host';
+    this.relay = normalizeRelay(relay);
+    this.room = randomCode(6);
+    this.secret = randomHex(16);
+    this.name = name;
+    this.allowSuggestions = allowSuggestions;
+    this._connect();
+  }
+
+  join({ relay, room, name }) {
+    if (this.role) this.leave();
+    this.role = 'guest';
+    this.relay = normalizeRelay(relay);
+    this.room = room.toUpperCase();
+    this.name = name;
+    this.player.locked = true;
+    this._connect();
+  }
+
+  leave() {
+    if (!this.role) return;
+    const wasGuest = this.role === 'guest';
+    if (this.role === 'host') this._send({ t: 'end' });
+    this._closing = true;
+    this._teardown();
+    if (wasGuest) {
+      this.player.locked = false;
+      this.player.stopAll();
+    }
+    this._reset();
+    this._emit();
+  }
+
+  rename(name) {
+    this.name = name;
+    this._send({ t: 'rename', name });
+  }
+
+  suggest(track) {
+    if (this.role !== 'guest') return false;
+    if (this.hostMeta.allowSuggestions === false) throw new Error('The host has turned off song requests.');
+    this._send({ t: 'suggest', track: shareTrack(track) });
+    return true;
+  }
+
+  setAllowSuggestions(on) {
+    this.allowSuggestions = on;
+    if (this.role === 'host') this._sendMeta();
+  }
+
+  // ---------------------------------------------------------------- socket
+  _connect() {
+    this._teardown();
+    this._closing = false;
+    this.status = this._retries ? 'reconnecting' : 'connecting';
+    this._emit();
+    const q = new URLSearchParams({ role: this.role, id: this.clientId, name: this.name || '' });
+    if (this.role === 'host') q.set('secret', this.secret);
+    const url = `${this.relay.replace(/^http/, 'ws')}/ws/${this.room}?${q}`;
+    let ws;
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      return this._fatal(`Couldn't reach the relay: ${e.message}`);
+    }
+    this.ws = ws;
+    ws.onopen = () => {
+      this._retries = 0;
+      this._burstPings();
+      this._pingTimer = setInterval(() => this._ping(), 5000);
+    };
+    ws.onmessage = (e) => {
+      let m;
+      try {
+        m = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      this._onMessage(m);
+    };
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      clearInterval(this._pingTimer);
+      if (this._closing || !this.role) return;
+      // Reconnect with backoff; the relay keeps the room for the host for a while.
+      const delay = [1000, 2000, 4000, 8000, 15000][Math.min(this._retries++, 4)];
+      this.status = 'reconnecting';
+      this._emit();
+      this._retryTimer = setTimeout(() => this.role && this._connect(), delay);
+    };
+  }
+
+  _teardown() {
+    clearInterval(this._pingTimer);
+    clearInterval(this._heartbeat);
+    clearInterval(this._driftTimer);
+    clearTimeout(this._retryTimer);
+    clearTimeout(this._pubTimer);
+    clearTimeout(this._burstTimer);
+    if (this.ws) {
+      const ws = this.ws;
+      this.ws = null;
+      try {
+        ws.close();
+      } catch { /* already closed */ }
+    }
+  }
+
+  _fatal(msg) {
+    this._closing = true;
+    this._teardown();
+    const wasGuest = this.role === 'guest';
+    this.role = null;
+    this.status = 'error';
+    this.error = msg;
+    if (wasGuest) this.player.locked = false;
+    this._emit();
+    this.dispatchEvent(new CustomEvent('fatal', { detail: msg }));
+  }
+
+  _send(obj) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(obj));
+  }
+
+  _emit() {
+    this.dispatchEvent(new Event('change'));
+  }
+
+  // ---------------------------------------------------------------- clock
+  _ping() {
+    this._send({ t: 'ping', c: now() });
+  }
+  _burstPings(n = 6) {
+    let i = 0;
+    const go = () => {
+      this._ping();
+      if (++i < n) this._burstTimer = setTimeout(go, 200);
+    };
+    go();
+  }
+  _onPong(m) {
+    const t1 = now();
+    const t0 = Number(m.c);
+    if (!isFinite(t0)) return;
+    const rtt = t1 - t0;
+    this._samples.push({ rtt, offset: m.s - (t0 + rtt / 2), at: t1 });
+    if (this._samples.length > 12) this._samples.shift();
+    // The fastest round trip has the least uncertainty.
+    const best = this._samples.reduce((a, b) => (b.rtt < a.rtt ? b : a));
+    this.offset = best.offset;
+    this.rtt = best.rtt;
+  }
+
+  // ---------------------------------------------------------------- messages
+  _onMessage(m) {
+    switch (m.t) {
+      case 'pong':
+        return this._onPong(m);
+      case 'welcome':
+        // a rough clock until the first pong arrives
+        if (!this._samples.length && isFinite(m.s)) this.offset = m.s - now();
+        this.status = m.hostOnline ? 'live' : 'host-away';
+        if (this.role === 'host') {
+          this.status = 'live';
+          this._sendMeta();
+          this._publish();
+          clearInterval(this._heartbeat);
+          this._heartbeat = setInterval(() => this._publish(), 4000);
+        } else {
+          clearInterval(this._driftTimer);
+          this._driftTimer = setInterval(() => this._follow(), 1500);
+        }
+        this._emit();
+        return;
+      case 'members':
+        this.members = m.members || [];
+        if (this.role === 'guest') this.status = m.hostOnline ? 'live' : 'host-away';
+        this._emit();
+        return;
+      case 'meta':
+        this.hostMeta = m;
+        this.hostName = m.hostName || m.from?.name || 'Host';
+        this._emit();
+        return;
+      case 'state':
+        if (this.role !== 'guest') return;
+        if (this.latest && m.seq < this.latest.seq && m.epoch === this.latest.epoch) return; // out of order
+        this.latest = m;
+        this._follow();
+        this._emit();
+        return;
+      case 'suggest':
+        if (this.role === 'host') this.dispatchEvent(new CustomEvent('suggest', { detail: m }));
+        return;
+      case 'chat':
+      case 'react':
+        this.dispatchEvent(new CustomEvent(m.t, { detail: m }));
+        return;
+      case 'host-away':
+        if (this.role === 'guest') {
+          this.status = 'host-away';
+          this._emit();
+        }
+        return;
+      case 'host-back':
+        if (this.role === 'guest') {
+          this.status = 'live';
+          this._emit();
+        }
+        return;
+      case 'end':
+        if (this.role === 'guest') {
+          this._closing = true;
+          this._teardown();
+          this.player.locked = false;
+          this._reset();
+          this._emit();
+          this.dispatchEvent(new CustomEvent('ended'));
+        }
+        return;
+      case 'error':
+        return this._fatal(m.message || 'The session ended.');
+    }
+  }
+
+  // ---------------------------------------------------------------- host
+  _sendMeta() {
+    this._send({
+      t: 'meta',
+      hostName: this.name || 'Host',
+      allowSuggestions: this.allowSuggestions,
+      spotifyClientId: this.hostSpotifyClientId || ''
+    });
+  }
+
+  _schedulePublish() {
+    clearTimeout(this._pubTimer);
+    this._pubTimer = setTimeout(() => this._publish(), 120);
+  }
+
+  _publish() {
+    if (this.role !== 'host') return;
+    const p = this.player;
+    const t = p.current;
+    this._epoch ??= randomHex(4);
+    this._send({
+      t: 'state',
+      epoch: this._epoch,
+      seq: ++this._seq,
+      track: shareTrack(t),
+      playing: !!(t && p.playing && !p.loading),
+      loading: !!p.loading,
+      pos: t ? p.livePosition() : 0,
+      at: this.serverNow(),
+      upcoming: p.upcoming(25).map(shareTrack)
+    });
+  }
+
+  // ---------------------------------------------------------------- guest
+  /** Where the host is right now, in seconds. */
+  expected(m = this.latest) {
+    if (!m) return 0;
+    const pos = m.playing ? m.pos + (this.serverNow() - m.at) / 1000 : m.pos;
+    const dur = (m.track?.durationMs || 0) / 1000;
+    return Math.max(0, dur ? Math.min(pos, dur) : pos);
+  }
+
+  async _follow() {
+    if (this.role !== 'guest' || !this.latest) return;
+    const m = this.latest;
+    const p = this.player;
+
+    if (!m.track) {
+      if (p.current) p.stopAll();
+      this.followKey = null;
+      return;
+    }
+
+    if (m.track.id !== this.followKey) {
+      const key = (this.followKey = m.track.id);
+      this.unavailable = null;
+      this._resolving = true;
+      try {
+        let mine = null;
+        try {
+          mine = await this.resolve(m.track);
+        } catch (e) {
+          console.warn('resolve', e);
+        }
+        if (this.followKey !== key || this.role !== 'guest') return; // host moved on meanwhile
+        if (!mine) {
+          this.unavailable = m.track;
+          p.stopAll();
+          this._emit();
+          return;
+        }
+        this.playingAs = mine;
+        this._lastFix = now();
+        this._emit();
+        // startSecFn is evaluated when playback can actually begin, so loading time is absorbed.
+        await p.follow(mine, () => this.expected(), this.latest.playing || this.latest.loading);
+        this._lastFix = now();
+      } finally {
+        if (this.followKey === key) this._resolving = false;
+      }
+      return;
+    }
+
+    if (this._resolving || this.unavailable || p.loading || !p.current) return;
+
+    // Host is loading the next track's audio: hold.
+    const hostPlaying = m.playing;
+    if (!m.loading && hostPlaying !== p.playing) {
+      p.setPlaying(hostPlaying).catch(() => {});
+      this._lastFix = now();
+      return;
+    }
+
+    const target = this.expected();
+    const drift = p.livePosition() - target;
+    const spotify = p.mode === 'spotify';
+    // Spotify's reported position is coarse and seeking it is slow, so allow more slack there.
+    const threshold = hostPlaying ? (spotify ? 1.5 : 0.35) : 1.0;
+    const cooldown = spotify ? 6000 : 2500;
+    if (Math.abs(drift) > threshold && now() - this._lastFix > cooldown) {
+      this._lastFix = now();
+      p.syncSeek(target + (spotify && hostPlaying ? 0.3 : 0));
+    }
+  }
+}
+
+function normalizeRelay(r) {
+  let s = String(r || '').trim().replace(/\/+$/, '');
+  if (s && !/^https?:\/\//i.test(s)) s = `https://${s}`;
+  return s;
+}

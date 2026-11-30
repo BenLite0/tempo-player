@@ -1,0 +1,402 @@
+// One queue, two engines:
+//  - 'engine'  : Tempo's Rust audio engine (local files + SoundCloud), bit-perfect where possible
+//  - 'spotify' : Spotify Connect remote control (lossless is decided by the Spotify app/device)
+import { api, listen } from './api.js';
+
+export class Player extends EventTarget {
+  constructor() {
+    super();
+    this.queue = [];
+    this.index = -1;
+    this.repeat = 'off'; // off | all | one
+    this.shuffle = false;
+    this.volume = 1;
+    this.mode = null;
+    this.playing = false;
+    this.loading = false;
+    this.position = 0;
+    this.duration = 0;
+    this.engineStatus = null;
+    this.spotifyDeviceId = '';
+    this.spotifyDeviceName = '';
+    this._token = 0;
+    this._errors = 0;
+    this._sp = null;
+    this._lastErr = '';
+    this._clock = { pos: 0, at: performance.now() };
+    // Group listening: a guest's player follows the host and ignores its own transport.
+    this.locked = false;
+    this._pendingSeek = null;
+
+    listen('player://status', (st) => this._onEngine(st));
+    listen('player://ended', (e) => {
+      if (this.mode === 'engine' && e.trackId === this.current?.id) this.next(true);
+    });
+    listen('player://buffering', (e) => {
+      if (e.id === this.current?.id) this.dispatchEvent(new CustomEvent('buffering', { detail: e.progress }));
+    });
+
+    // Smooth seek bar between engine/Spotify updates.
+    const tick = () => {
+      if (this.playing && !this.loading) {
+        const pos = this._clock.pos + (performance.now() - this._clock.at) / 1000;
+        this._emitTime(this.duration ? Math.min(pos, this.duration) : pos, this.duration);
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    this._setupMediaSession();
+  }
+
+  get current() {
+    return this.queue[this.index] || null;
+  }
+
+  /** Current position in seconds, extrapolated from the last engine/Spotify update. */
+  livePosition() {
+    if (!this.playing || this.loading) return this.position;
+    const p = this._clock.pos + (performance.now() - this._clock.at) / 1000;
+    return this.duration ? Math.min(p, this.duration) : p;
+  }
+
+  /** The upcoming part of the queue (for sharing with a listening session). */
+  upcoming(n = 25) {
+    return this.queue.slice(this.index + 1, this.index + 1 + n);
+  }
+
+  // ---------- group listening (guest side) ----------
+  /**
+   * Play `track` starting at whatever `startSecFn()` returns at the moment playback can begin, so
+   * the time spent loading is accounted for. Used by guests to follow the host.
+   */
+  follow(track, startSecFn, playing = true) {
+    this.queue = [track];
+    this._emit('queue');
+    return this.playAt(0, { startSecFn, paused: !playing });
+  }
+  /** Set play/pause without going through the (locked) user toggle. */
+  async setPlaying(want) {
+    if (!this.current || this.playing === want) return;
+    if (this.mode === 'spotify') {
+      const dev = this._sp?.deviceId;
+      await (want ? api.spotify.resume(dev) : api.spotify.pause(dev));
+      this._setClock(this.position);
+      this._setPlaying(want);
+      this._spPoll(600);
+    } else if (this.mode === 'engine') {
+      await (want ? api.engine.resume() : api.engine.pause());
+      this._setClock(this.position);
+      this._setPlaying(want);
+    }
+  }
+  /** Seek without the locked check (guests correcting drift). */
+  syncSeek(sec) {
+    this._seek(sec);
+  }
+  stopAll() {
+    this._token++;
+    if (this.mode === 'spotify') this._stopSpotify(true);
+    else if (this.mode === 'engine') api.engine.stop().catch(() => {});
+    this.mode = null;
+    this.loading = false;
+    this._setPlaying(false);
+    this._emit('track');
+  }
+
+  // ---------- queue ----------
+  setQueue(tracks, start = 0) {
+    if (this.locked) return;
+    this.queue = tracks.slice();
+    if (this.shuffle) {
+      const [first] = this.queue.splice(start, 1);
+      shuffleInPlace(this.queue);
+      this.queue.unshift(first);
+      start = 0;
+    }
+    this._emit('queue');
+    return this.playAt(start);
+  }
+  addToQueue(t) {
+    if (this.locked) return;
+    this.queue.push(t);
+    this._emit('queue');
+    if (this.index === -1) this.playAt(this.queue.length - 1);
+  }
+  playNext(t) {
+    if (this.locked) return;
+    this.queue.splice(this.index + 1, 0, t);
+    this._emit('queue');
+    if (this.index === -1) this.playAt(0);
+  }
+  removeAt(i) {
+    if (i === this.index) return;
+    this.queue.splice(i, 1);
+    if (i < this.index) this.index--;
+    this._emit('queue');
+  }
+  clearUpcoming() {
+    this.queue.splice(this.index + 1);
+    this._emit('queue');
+  }
+  toggleShuffle() {
+    this.shuffle = !this.shuffle;
+    if (this.shuffle && this.index >= 0) this.queue.push(...shuffleInPlace(this.queue.splice(this.index + 1)));
+    this._emit('queue');
+    this._emit('modes');
+  }
+  cycleRepeat() {
+    this.repeat = { off: 'all', all: 'one', one: 'off' }[this.repeat];
+    this._emit('modes');
+  }
+
+  // ---------- transport ----------
+  async playAt(i, opts = {}) {
+    if (i < 0 || i >= this.queue.length) return;
+    this._pendingSeek = opts.startSecFn ? { fn: opts.startSecFn, paused: !!opts.paused } : null;
+    this.index = i;
+    const t = this.queue[i];
+    const token = ++this._token;
+    this.loading = true;
+    this.engineStatus = null;
+    this._lastErr = '';
+    this._setClock(0);
+    this._emitTime(0, (t.durationMs || 0) / 1000);
+    this._emit('track');
+    try {
+      if (t.source === 'spotify') {
+        if (this.mode === 'engine') await api.engine.stop();
+        await this._playSpotify(t, token, opts.startSecFn, !!opts.paused);
+      } else {
+        if (this.mode === 'spotify') this._stopSpotify(true);
+        this.mode = 'engine';
+        await api.engine.play({
+          id: t.id,
+          source: t.source,
+          path: t.path,
+          urn: t.urn,
+          originalFormat: t.originalFormat || '',
+          originalPlayable: !!t.originalPlayable,
+          originalLossless: !!t.originalLossless
+        });
+      }
+      if (token === this._token) this._errors = 0;
+    } catch (e) {
+      if (token === this._token) this._fail(e.message);
+    } finally {
+      if (token === this._token && this.mode === 'spotify') {
+        this.loading = false;
+        this._emit('track');
+      }
+    }
+  }
+
+  toggle() {
+    if (this.locked) return;
+    if (!this.current) return this.queue.length && this.playAt(0);
+    if (this.mode === 'spotify') {
+      const dev = this._sp?.deviceId;
+      const want = !this.playing;
+      (want ? api.spotify.resume(dev) : api.spotify.pause(dev))
+        .then(() => {
+          this._setClock(this.position);
+          this._setPlaying(want);
+          this._spPoll(600);
+        })
+        .catch((e) => this._error(e.message));
+    } else if (this.mode === 'engine') {
+      if (this.engineStatus?.state === 'ended' || this.engineStatus?.state === 'error') return this.playAt(this.index);
+      this.playing ? api.engine.pause() : api.engine.resume();
+      this._setClock(this.position);
+      this._setPlaying(!this.playing);
+    } else {
+      this.playAt(this.index);
+    }
+  }
+
+  next(auto = false) {
+    if (this.locked) {
+      if (auto) this._setPlaying(false);
+      this.dispatchEvent(new CustomEvent('ended-locked'));
+      return;
+    }
+    if (!this.queue.length) return;
+    if (auto && this.repeat === 'one') return this.playAt(this.index);
+    let i = this.index + 1;
+    if (i >= this.queue.length) {
+      if (this.repeat === 'all' || !auto) i = 0;
+      else {
+        this._setPlaying(false);
+        return;
+      }
+    }
+    return this.playAt(i);
+  }
+
+  prev() {
+    if (this.locked) return;
+    if (this.position > 3) return this.seek(0);
+    return this.playAt(Math.max(0, this.index - 1));
+  }
+
+  seek(sec) {
+    if (this.locked) return;
+    this._seek(sec);
+    this.dispatchEvent(new CustomEvent('seeked', { detail: sec }));
+  }
+
+  _seek(sec) {
+    sec = Math.max(0, sec);
+    if (this.mode === 'spotify') api.spotify.seek(sec * 1000, this._sp?.deviceId).catch((e) => this._error(e.message));
+    else if (this.mode === 'engine') api.engine.seek(sec);
+    this._setClock(sec);
+    this._emitTime(sec, this.duration);
+  }
+
+  setVolume(v) {
+    this.volume = v;
+    clearTimeout(this._volTimer);
+    this._volTimer = setTimeout(() => {
+      if (this.mode === 'spotify') api.spotify.volume(v * 100, this._sp?.deviceId).catch(() => {});
+      else api.engine.volume(v).catch(() => {});
+    }, 120);
+    this._emit('volume');
+  }
+
+  // ---------- engine ----------
+  _onEngine(st) {
+    if (this.mode !== 'engine' || st.trackId !== this.current?.id) return;
+    this.engineStatus = st;
+    const wasLoading = this.loading;
+    this.loading = st.state === 'loading';
+    this._setPlaying(st.state === 'playing');
+    this._setClock(st.position);
+    this.duration = st.duration || (this.current?.durationMs || 0) / 1000;
+    this._emitTime(st.position, this.duration);
+    if (st.state === 'error' && st.error && st.error !== this._lastErr) {
+      this._lastErr = st.error;
+      this._fail(st.error);
+    }
+    const ps = this._pendingSeek;
+    if (ps && st.state === 'playing') {
+      this._pendingSeek = null;
+      const target = ps.fn();
+      if (target > 0.25) this._seek(target);
+      if (ps.paused) this.setPlaying(false);
+    }
+    if (wasLoading !== this.loading || st.state !== this._lastState) this._emit('track');
+    this._lastState = st.state;
+  }
+
+  // ---------- Spotify Connect ----------
+  async _playSpotify(t, token, startSecFn, paused) {
+    const devices = await api.spotify.devices();
+    if (token !== this._token) return;
+    let dev = devices.find((d) => d.id === this.spotifyDeviceId) || devices.find((d) => d.active) || devices[0];
+    if (!dev) throw new Error('No Spotify device found. Open the Spotify app (Audio quality → Lossless), then try again.');
+    this.mode = 'spotify';
+    this.spotifyDeviceName = dev.name;
+    // Spotify takes a moment to start; aim a little ahead so we land in sync.
+    const start = startSecFn ? Math.max(0, startSecFn() + 0.35) : 0;
+    this._pendingSeek = null;
+    await api.spotify.play(dev.id, [t.uri], Math.round(start * 1000));
+    if (token !== this._token) return;
+    this._sp = { deviceId: dev.id, uri: t.uri, saw: false, last: 0, misses: 0 };
+    this.duration = (t.durationMs || 0) / 1000;
+    this._setClock(start);
+    this._setPlaying(true);
+    if (paused) this.setPlaying(false).catch(() => {});
+    api.spotify.volume(this.volume * 100, dev.id).catch(() => {});
+    this._spPoll(1200);
+  }
+
+  _spPoll(delay) {
+    clearTimeout(this._spTimer);
+    this._spTimer = setTimeout(async () => {
+      const sp = this._sp;
+      if (!sp || this.mode !== 'spotify') return;
+      try {
+        const st = await api.spotify.state();
+        if (sp !== this._sp) return;
+        if (st && st.uri === sp.uri) {
+          const nearEnd = sp.last >= (st.durationMs || this.duration * 1000) - 2500;
+          if (sp.saw && !st.isPlaying && (st.progressMs === 0 || nearEnd)) return this.next(true);
+          sp.saw = true;
+          sp.misses = 0;
+          sp.last = st.progressMs;
+          this._setClock(st.progressMs / 1000);
+          this._setPlaying(st.isPlaying);
+        } else if (sp.saw) {
+          return this.next(true); // Spotify moved on (autoplay or changed elsewhere)
+        } else if (++sp.misses > 8) {
+          this._error('Spotify didn’t start playback on the selected device.');
+          this._setPlaying(false);
+        }
+      } catch (e) {
+        console.warn('spotify poll', e);
+      }
+      this._spPoll(this.playing ? 1000 : 3000);
+    }, delay);
+  }
+
+  _stopSpotify(pause) {
+    clearTimeout(this._spTimer);
+    if (pause && this._sp) api.spotify.pause(this._sp.deviceId).catch(() => {});
+    this._sp = null;
+  }
+
+  // ---------- helpers ----------
+  _fail(msg) {
+    this.loading = false;
+    this._error(msg);
+    this._setPlaying(false);
+    this._emit('track');
+    if (++this._errors < 3 && this.index < this.queue.length - 1) setTimeout(() => this.next(true), 1500);
+  }
+  _error(msg) {
+    this.dispatchEvent(new CustomEvent('error', { detail: msg }));
+  }
+  _setClock(pos) {
+    this._clock = { pos, at: performance.now() };
+    this.position = pos;
+  }
+  _setPlaying(p) {
+    if (this.playing === p) return;
+    this.playing = p;
+    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = p ? 'playing' : 'paused';
+    this._emit('state');
+  }
+  _emitTime(pos, dur) {
+    this.position = pos || 0;
+    if (dur > 0) this.duration = dur;
+    this.dispatchEvent(new CustomEvent('time', { detail: { pos: this.position, dur: this.duration } }));
+  }
+  _emit(type) {
+    if (type === 'track') this._updateMediaSession();
+    this.dispatchEvent(new Event(type));
+  }
+  _setupMediaSession() {
+    if (!('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    const set = (a, f) => { try { ms.setActionHandler(a, f); } catch { /* unsupported */ } };
+    set('play', () => !this.playing && this.toggle());
+    set('pause', () => this.playing && this.toggle());
+    set('nexttrack', () => this.next());
+    set('previoustrack', () => this.prev());
+    set('seekto', (d) => this.seek(d.seekTime));
+  }
+  _updateMediaSession() {
+    if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
+    const t = this.current;
+    navigator.mediaSession.metadata = t
+      ? new MediaMetadata({ title: t.title, artist: t.artist, album: t.album || '', artwork: t.artwork ? [{ src: t.artwork }] : [] })
+      : null;
+  }
+}
+
+function shuffleInPlace(a) {
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}

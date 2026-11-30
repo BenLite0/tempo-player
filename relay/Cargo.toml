@@ -1,0 +1,25 @@
+[package]
+name = "tempo-relay"
+version = "0.1.0"
+description = "Group-listening relay for Tempo: rooms, presence, clock sync and playback-state fan-out over WebSockets"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "tempo_relay"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tempo-relay"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+strip = true

@@ -1,0 +1,57 @@
+[package]
+name = "tempo"
+version = "0.1.0"
+description = "Desktop music player that mixes Spotify, SoundCloud and local lossless files in one queue, with group listening"
+edition = "2021"
+rust-version = "1.90"
+
+[lib]
+name = "tempo_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+tempo-relay = { path = "../relay" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+futures-util = "0.3"
+url = "2"
+sha2 = "0.10"
+rand = "0.8"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+walkdir = "2"
+lofty = "0.22"
+log = "0.4"
+
+# --- audio engine ---
+symphonia = { version = "0.5.4", features = ["all"] }   # FLAC, ALAC, WAV, AIFF, MP3, AAC, Vorbis, MP4/M4A, OGG, MKV
+cpal = "0.15"
+rubato = "0.15"
+rtrb = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+wasapi = { version = "0.13", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+coreaudio-sys = { version = "0.2", default-features = false, features = ["audio_unit", "core_audio"] }
+core-foundation = "0.10"
+
+[features]
+default = ["exclusive"]
+# WASAPI exclusive mode on Windows (bit-perfect). Build with --no-default-features to drop it.
+exclusive = ["dep:wasapi"]
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true

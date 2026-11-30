@@ -1,0 +1,492 @@
+//! Everything the UI can call. All commands return `Result<_, String>` so the UI gets readable errors.
+use crate::audio::Source;
+use crate::library::LocalTrack;
+use crate::oauth::redirect_uri;
+use crate::state::AppState;
+use crate::util::hex;
+use crate::{soundcloud, spotify};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+type R<T> = Result<T, String>;
+
+const SECRET_MASK: &str = "••••••••";
+
+// ---------------- settings ----------------
+
+#[tauri::command]
+pub fn settings_get(state: State<'_, AppState>) -> Value {
+    let s = state.settings();
+    let mut v = serde_json::to_value(&s).unwrap_or(Value::Null);
+    if !s.soundcloud_client_secret.is_empty() {
+        v["soundcloudClientSecret"] = json!(SECRET_MASK);
+    }
+    v["redirects"] = json!({
+        "spotify": redirect_uri(spotify::CALLBACK),
+        "soundcloud": redirect_uri(soundcloud::CALLBACK),
+    });
+    v["platform"] = json!(std::env::consts::OS);
+    v
+}
+
+#[tauri::command]
+pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Value) -> R<()> {
+    const ALLOWED: &[&str] = &[
+        "spotifyClientId",
+        "soundcloudClientId",
+        "soundcloudClientSecret",
+        "preferSoundcloudOriginals",
+        "spotifyDeviceId",
+        "volume",
+        "outputDevice",
+        "bitPerfect",
+        "groupName",
+        "relayUrl",
+        "groupAllowSuggestions",
+    ];
+    let before = state.settings();
+    let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
+    for key in ALLOWED {
+        if let Some(v) = patch.get(*key) {
+            if *key == "soundcloudClientSecret" && v.as_str() == Some(SECRET_MASK) {
+                continue;
+            }
+            let v = match v.as_str() {
+                Some(s) if key.ends_with("Id") || key.ends_with("Secret") => json!(s.trim()),
+                _ => v.clone(),
+            };
+            current[*key] = v;
+        }
+    }
+    let next: crate::settings::Settings = serde_json::from_value(current).map_err(|e| e.to_string())?;
+    let saved = state.update_settings(|s| *s = next)?;
+    if saved.output_device != before.output_device || saved.bit_perfect != before.bit_perfect {
+        state.engine.set_output(saved.output_device.clone(), saved.bit_perfect);
+    }
+    let _ = app.emit("settings://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_url(app: AppHandle, url: String) -> R<()> {
+    use tauri_plugin_opener::OpenerExt;
+    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("spotify:")) {
+        return Err("Refusing to open that link".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn reveal(path: String) -> R<()> {
+    tauri_plugin_opener::reveal_item_in_dir(PathBuf::from(path)).map_err(|e| e.to_string())
+}
+
+// ---------------- local library ----------------
+
+fn progress_emitter(app: &AppHandle) -> impl Fn(usize, usize) + '_ {
+    move |done, total| {
+        let _ = app.emit("library://progress", json!({ "done": done, "total": total }));
+    }
+}
+
+#[tauri::command]
+pub fn library_list(state: State<'_, AppState>) -> Vec<LocalTrack> {
+    state.library.list()
+}
+
+async fn blocking<T: Send + 'static>(app: &AppHandle, f: impl FnOnce(AppHandle) -> R<T> + Send + 'static) -> R<T> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || f(app)).await.map_err(|e| e.to_string())?
+}
+
+fn import_paths(app: &AppHandle, paths: Vec<PathBuf>) -> R<usize> {
+    let st = app.state::<AppState>();
+    let dir = PathBuf::from(st.settings().library_dir);
+    let n = st.library.import(&paths, &dir, &progress_emitter(app))?;
+    let _ = app.emit("library://changed", ());
+    Ok(n)
+}
+
+#[tauri::command]
+pub async fn library_import_dialog(app: AppHandle) -> R<usize> {
+    blocking(&app, |app| {
+        let picked = app
+            .dialog()
+            .file()
+            .set_title("Import music")
+            .add_filter("Audio", crate::library::AUDIO_EXT)
+            .blocking_pick_files();
+        let Some(files) = picked else { return Ok(0) };
+        let paths: Vec<PathBuf> = files.into_iter().filter_map(|f| f.into_path().ok()).collect();
+        import_paths(&app, paths)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn library_import(app: AppHandle, paths: Vec<String>) -> R<usize> {
+    blocking(&app, move |app| import_paths(&app, paths.into_iter().map(PathBuf::from).collect())).await
+}
+
+#[tauri::command]
+pub async fn library_add_folder(app: AppHandle) -> R<Option<String>> {
+    blocking(&app, |app| {
+        let Some(dir) = app.dialog().file().set_title("Add a music folder").blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let dir = dir.into_path().map_err(|e| e.to_string())?;
+        let st = app.state::<AppState>();
+        let d = dir.to_string_lossy().into_owned();
+        st.update_settings(|s| {
+            if !s.watched_folders.contains(&d) {
+                s.watched_folders.push(d.clone());
+            }
+        })?;
+        st.library.index(&crate::library::walk(&dir), &progress_emitter(&app));
+        let _ = app.emit("library://changed", ());
+        Ok(Some(d))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn library_remove_folder(app: AppHandle, dir: String) -> R<()> {
+    let st = app.state::<AppState>();
+    st.update_settings(|s| s.watched_folders.retain(|d| d != &dir))?;
+    st.library.remove_under(&PathBuf::from(&dir));
+    let _ = app.emit("library://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn library_remove(app: AppHandle, state: State<'_, AppState>, id: String) {
+    state.library.remove(&id);
+    let _ = app.emit("library://changed", ());
+}
+
+fn roots(st: &AppState) -> Vec<PathBuf> {
+    let s = st.settings();
+    std::iter::once(PathBuf::from(s.library_dir)).chain(s.watched_folders.into_iter().map(PathBuf::from)).collect()
+}
+
+#[tauri::command]
+pub async fn library_rescan(app: AppHandle) -> R<usize> {
+    blocking(&app, |app| {
+        let st = app.state::<AppState>();
+        let n = st.library.rescan(&roots(&st), &progress_emitter(&app));
+        let _ = app.emit("library://changed", ());
+        Ok(n)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn library_choose_dir(app: AppHandle) -> R<Option<String>> {
+    blocking(&app, |app| {
+        let Some(dir) = app.dialog().file().set_title("Library folder").blocking_pick_folder() else { return Ok(None) };
+        let dir = dir.into_path().map_err(|e| e.to_string())?;
+        let st = app.state::<AppState>();
+        let d = dir.to_string_lossy().into_owned();
+        st.update_settings(|s| s.library_dir = d.clone())?;
+        st.library.rescan(&roots(&st), &progress_emitter(&app));
+        let _ = app.emit("library://changed", ());
+        Ok(Some(d))
+    })
+    .await
+}
+
+// ---------------- Spotify ----------------
+
+#[tauri::command]
+pub async fn sp_status(state: State<'_, AppState>) -> R<spotify::Status> {
+    Ok(spotify::status(&state).await)
+}
+#[tauri::command]
+pub async fn sp_login(app: AppHandle, state: State<'_, AppState>) -> R<spotify::Status> {
+    spotify::login(&app, &state).await
+}
+#[tauri::command]
+pub fn sp_logout(state: State<'_, AppState>) {
+    spotify::logout(&state)
+}
+#[tauri::command]
+pub async fn sp_saved(state: State<'_, AppState>, cursor: Option<Value>) -> R<spotify::Page<spotify::Track>> {
+    spotify::saved(&state, cursor).await
+}
+#[tauri::command]
+pub async fn sp_playlists(state: State<'_, AppState>) -> R<Vec<spotify::Playlist>> {
+    spotify::playlists(&state).await
+}
+#[tauri::command]
+pub async fn sp_playlist(
+    state: State<'_, AppState>,
+    id: String,
+    cursor: Option<Value>,
+) -> R<spotify::Page<spotify::Track>> {
+    spotify::playlist(&state, &id, cursor).await
+}
+#[tauri::command]
+pub async fn sp_search(
+    state: State<'_, AppState>,
+    q: String,
+    cursor: Option<Value>,
+) -> R<spotify::Page<spotify::Track>> {
+    spotify::search(&state, &q, cursor).await
+}
+#[tauri::command]
+pub async fn sp_devices(state: State<'_, AppState>) -> R<Value> {
+    spotify::devices(&state).await
+}
+#[tauri::command]
+pub async fn sp_play(
+    state: State<'_, AppState>,
+    device_id: Option<String>,
+    uris: Vec<String>,
+    position_ms: Option<u64>,
+) -> R<()> {
+    spotify::play(&state, device_id, uris, position_ms).await
+}
+#[tauri::command]
+pub async fn sp_resume(state: State<'_, AppState>, device_id: Option<String>) -> R<()> {
+    spotify::resume(&state, device_id).await
+}
+#[tauri::command]
+pub async fn sp_pause(state: State<'_, AppState>, device_id: Option<String>) -> R<()> {
+    spotify::pause(&state, device_id).await
+}
+#[tauri::command]
+pub async fn sp_seek(state: State<'_, AppState>, ms: u64, device_id: Option<String>) -> R<()> {
+    spotify::seek(&state, ms, device_id).await
+}
+#[tauri::command]
+pub async fn sp_volume(state: State<'_, AppState>, percent: u8, device_id: Option<String>) -> R<()> {
+    spotify::volume(&state, percent, device_id).await
+}
+#[tauri::command]
+pub async fn sp_state(state: State<'_, AppState>) -> R<Value> {
+    spotify::state(&state).await
+}
+
+// ---------------- SoundCloud ----------------
+
+#[tauri::command]
+pub async fn sc_status(state: State<'_, AppState>) -> R<Value> {
+    Ok(soundcloud::status(&state).await)
+}
+#[tauri::command]
+pub async fn sc_login(app: AppHandle, state: State<'_, AppState>) -> R<Value> {
+    soundcloud::login(&app, &state).await
+}
+#[tauri::command]
+pub fn sc_logout(state: State<'_, AppState>) {
+    soundcloud::logout(&state)
+}
+#[tauri::command]
+pub async fn sc_likes(state: State<'_, AppState>, cursor: Option<Value>) -> R<soundcloud::Page> {
+    soundcloud::likes(&state, cursor).await
+}
+#[tauri::command]
+pub async fn sc_mine(state: State<'_, AppState>, cursor: Option<Value>) -> R<soundcloud::Page> {
+    soundcloud::mine(&state, cursor).await
+}
+#[tauri::command]
+pub async fn sc_playlists(state: State<'_, AppState>) -> R<Value> {
+    soundcloud::playlists(&state).await
+}
+#[tauri::command]
+pub async fn sc_playlist(state: State<'_, AppState>, urn: String, cursor: Option<Value>) -> R<soundcloud::Page> {
+    soundcloud::playlist(&state, &urn, cursor).await
+}
+#[tauri::command]
+pub async fn sc_search(state: State<'_, AppState>, q: String, cursor: Option<Value>) -> R<soundcloud::Page> {
+    soundcloud::search(&state, &q, cursor).await
+}
+
+/// Saves an artist-provided original into `<library>/SoundCloud/<artist>/` and adds it to the library.
+#[tauri::command]
+pub async fn sc_save_original(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    track: soundcloud::Track,
+) -> R<Option<LocalTrack>> {
+    let dir =
+        PathBuf::from(state.settings().library_dir).join("SoundCloud").join(crate::util::safe_filename(&track.artist));
+    let path =
+        soundcloud::download_original(&app, &state, &track.urn, &track.id, &track.original_format, dir, &track.title)
+            .await?;
+    let p = path.clone();
+    blocking(&app, move |app| {
+        let st = app.state::<AppState>();
+        st.library.index(&[p.clone()], &|_: usize, _: usize| {});
+        let _ = app.emit("library://changed", ());
+        Ok(st.library.get(&crate::library::track_id(&p)))
+    })
+    .await
+}
+
+// ---------------- audio engine ----------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayRequest {
+    pub id: String,
+    pub source: String,
+    pub path: Option<String>,
+    pub urn: Option<String>,
+    #[serde(default)]
+    pub original_format: String,
+    #[serde(default)]
+    pub original_playable: bool,
+    #[serde(default)]
+    pub original_lossless: bool,
+}
+
+#[tauri::command]
+pub async fn engine_play(app: AppHandle, state: State<'_, AppState>, req: PlayRequest) -> R<()> {
+    let gen = state.engine.begin_load(&req.id, &app);
+    let (source, label) = match req.source.as_str() {
+        "local" => {
+            let path = req.path.clone().ok_or("Missing file path")?;
+            if !state.library.contains_path(&path) {
+                return Err("That file isn't in your library.".into());
+            }
+            let label = state.library.get(&req.id).map(|t| t.quality).unwrap_or_default();
+            (Source::File(PathBuf::from(path)), label)
+        }
+        "soundcloud" => resolve_soundcloud(&app, &state, &req).await?,
+        other => return Err(format!("'{other}' tracks aren't played by the local engine")),
+    };
+    if !state.engine.is_current(gen) {
+        return Ok(()); // user already picked something else
+    }
+    let id = req.id.clone();
+    blocking(&app, move |app| app.state::<AppState>().engine.load(gen, id, source, label)).await
+}
+
+async fn resolve_soundcloud(app: &AppHandle, state: &AppState, req: &PlayRequest) -> R<(Source, String)> {
+    let urn = req.urn.clone().ok_or("Missing SoundCloud URN")?;
+    if state.settings().prefer_soundcloud_originals && req.original_playable {
+        let dir = state.cache_dir.join("originals");
+        let stem = hex(&Sha256::digest(urn.as_bytes()))[..20].to_string();
+        let cached = std::fs::read_dir(&dir).ok().and_then(|rd| {
+            rd.filter_map(Result::ok).map(|e| e.path()).find(|p| {
+                p.file_stem().map(|s| s.to_string_lossy() == stem.as_str()).unwrap_or(false)
+                    && p.extension().map(|e| e != "part").unwrap_or(false)
+            })
+        });
+        let path = match cached {
+            Some(p) => Ok(p),
+            None => soundcloud::download_original(app, state, &urn, &req.id, &req.original_format, dir, &stem).await,
+        };
+        match path {
+            Ok(p) => {
+                let fmt = if req.original_format.is_empty() {
+                    "file".to_string()
+                } else {
+                    req.original_format.to_uppercase()
+                };
+                let label = if req.original_lossless {
+                    format!("Original {fmt} · lossless")
+                } else {
+                    format!("Original {fmt}")
+                };
+                return Ok((Source::File(p), label));
+            }
+            Err(e) => log::warn!("original unavailable, using stream: {e}"),
+        }
+    }
+    let s = soundcloud::fetch_stream(app, state, &req.id, &urn).await?;
+    Ok((Source::Memory { data: s.data, ext: s.ext.to_string() }, s.label))
+}
+
+#[tauri::command]
+pub fn engine_pause(state: State<'_, AppState>) {
+    state.engine.pause()
+}
+#[tauri::command]
+pub fn engine_resume(state: State<'_, AppState>) {
+    state.engine.resume()
+}
+#[tauri::command]
+pub fn engine_stop(state: State<'_, AppState>) {
+    state.engine.stop()
+}
+#[tauri::command]
+pub fn engine_seek(state: State<'_, AppState>, secs: f64) {
+    state.engine.seek(secs)
+}
+#[tauri::command]
+pub fn engine_volume(state: State<'_, AppState>, volume: f32) -> R<()> {
+    state.engine.set_volume(volume);
+    state.update_settings(|s| s.volume = volume.clamp(0.0, 1.0)).map(|_| ())
+}
+#[tauri::command]
+pub fn engine_status(state: State<'_, AppState>) -> crate::audio::Status {
+    state.engine.status()
+}
+#[tauri::command]
+pub async fn engine_devices() -> R<Value> {
+    let list =
+        tauri::async_runtime::spawn_blocking(crate::audio::output::list_devices).await.map_err(|e| e.to_string())?;
+    Ok(json!(list.into_iter().map(|d| json!({ "name": d.name, "isDefault": d.is_default })).collect::<Vec<_>>()))
+}
+
+// ---------------- Mixes (cross-service playlists) ----------------
+
+#[tauri::command]
+pub fn mix_list(state: State<'_, AppState>) -> Vec<crate::mixes::MixSummary> {
+    state.mixes.list()
+}
+#[tauri::command]
+pub fn mix_get(state: State<'_, AppState>, id: String) -> R<crate::mixes::Mix> {
+    state.mixes.get(&id).ok_or_else(|| "Mix not found".to_string())
+}
+#[tauri::command]
+pub fn mix_create(app: AppHandle, state: State<'_, AppState>, name: String) -> R<crate::mixes::MixSummary> {
+    let m = state.mixes.create(&name)?;
+    let _ = app.emit("mixes://changed", ());
+    Ok(m)
+}
+#[tauri::command]
+pub fn mix_rename(app: AppHandle, state: State<'_, AppState>, id: String, name: String) -> R<()> {
+    state.mixes.rename(&id, &name)?;
+    let _ = app.emit("mixes://changed", ());
+    Ok(())
+}
+#[tauri::command]
+pub fn mix_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> R<()> {
+    state.mixes.delete(&id)?;
+    let _ = app.emit("mixes://changed", ());
+    Ok(())
+}
+#[tauri::command]
+pub fn mix_add(app: AppHandle, state: State<'_, AppState>, id: String, tracks: Vec<Value>) -> R<usize> {
+    let n = state.mixes.add(&id, tracks)?;
+    let _ = app.emit("mixes://changed", ());
+    Ok(n)
+}
+#[tauri::command]
+pub fn mix_remove(app: AppHandle, state: State<'_, AppState>, id: String, track_ids: Vec<String>) -> R<()> {
+    state.mixes.remove(&id, &track_ids)?;
+    let _ = app.emit("mixes://changed", ());
+    Ok(())
+}
+#[tauri::command]
+pub fn mix_move(state: State<'_, AppState>, id: String, from: usize, to: usize) -> R<()> {
+    state.mixes.move_track(&id, from, to)
+}
+
+// ---------------- Group listening ----------------
+
+#[tauri::command]
+pub fn group_take_link(state: State<'_, AppState>) -> Option<String> {
+    crate::group::take_link(&state.group)
+}
+#[tauri::command]
+pub async fn group_host_local(state: State<'_, AppState>, port: Option<u16>) -> R<Value> {
+    crate::group::start_local_relay(&state.group, port.unwrap_or(crate::group::LOCAL_RELAY_PORT)).await
+}

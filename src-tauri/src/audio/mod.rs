@@ -1,0 +1,449 @@
+//! Tempo's audio engine: one dedicated thread that decodes (symphonia), optionally resamples
+//! (rubato — only when the device can't run at the file's rate) and feeds the output device through a
+//! lock-free ring buffer. The UI gets `player://status` events and a `player://ended` event.
+pub mod decoder;
+#[cfg(target_os = "macos")]
+mod mac_rate;
+pub mod output;
+pub mod pcm;
+pub mod resample;
+#[cfg(all(windows, feature = "exclusive"))]
+mod wasapi_excl;
+
+use decoder::{remap, Decoder};
+use output::Output;
+use resample::Resampler;
+use serde::Serialize;
+use serde_json::json;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
+
+pub enum Source {
+    File(PathBuf),
+    Memory { data: Vec<u8>, ext: String },
+}
+
+#[derive(Clone, Serialize, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputInfo {
+    pub device: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub format: String,
+    /// "exclusive" (WASAPI), "direct" (ALSA hw), "shared"
+    pub mode: String,
+    pub resampled: bool,
+    pub bit_perfect: bool,
+}
+
+#[derive(Clone, Serialize, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceInfo {
+    pub codec: String,
+    pub sample_rate: u32,
+    pub bits: Option<u32>,
+    pub channels: u16,
+}
+
+#[derive(Clone, Serialize, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    /// idle | loading | playing | paused | ended | error
+    pub state: String,
+    pub track_id: Option<String>,
+    pub position: f64,
+    pub duration: f64,
+    pub volume: f32,
+    pub output: Option<OutputInfo>,
+    pub source: Option<SourceInfo>,
+    pub label: Option<String>,
+    pub error: Option<String>,
+}
+
+enum Cmd {
+    Load { gen: u64, track_id: String, source: Source, label: String, reply: mpsc::Sender<Result<(), String>> },
+    Pause,
+    Resume,
+    Stop,
+    Seek(f64),
+    Volume(f32),
+    Output { device: Option<String>, bit_perfect: bool },
+}
+
+pub struct Engine {
+    tx: Mutex<mpsc::Sender<Cmd>>,
+    status: Arc<Mutex<Status>>,
+    gen: AtomicU64,
+}
+
+impl Engine {
+    pub fn new(app: AppHandle, device: Option<String>, bit_perfect: bool, volume: f32) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let status = Arc::new(Mutex::new(Status { state: "idle".into(), volume, ..Default::default() }));
+        let st = status.clone();
+        std::thread::Builder::new()
+            .name("audio-engine".into())
+            .spawn(move || EngineThread::new(app, st, device, bit_perfect, volume).run(rx))
+            .expect("spawn audio thread");
+        Self { tx: Mutex::new(tx), status, gen: AtomicU64::new(0) }
+    }
+
+    fn send(&self, c: Cmd) {
+        let _ = self.tx.lock().unwrap().send(c);
+    }
+
+    /// Starts a new load "generation"; any slower, older load that finishes later is ignored.
+    pub fn begin_load(&self, track_id: &str, app: &AppHandle) -> u64 {
+        let g = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut s = self.status.lock().unwrap();
+        s.state = "loading".into();
+        s.track_id = Some(track_id.to_string());
+        s.position = 0.0;
+        s.error = None;
+        let _ = app.emit("player://status", s.clone());
+        g
+    }
+
+    pub fn is_current(&self, gen: u64) -> bool {
+        self.gen.load(Ordering::SeqCst) == gen
+    }
+
+    pub fn load(&self, gen: u64, track_id: String, source: Source, label: String) -> Result<(), String> {
+        if !self.is_current(gen) {
+            return Ok(());
+        }
+        let (reply, rx) = mpsc::channel();
+        self.send(Cmd::Load { gen, track_id, source, label, reply });
+        rx.recv_timeout(Duration::from_secs(15)).map_err(|_| "Audio engine didn't respond".to_string())?
+    }
+
+    pub fn pause(&self) {
+        self.send(Cmd::Pause)
+    }
+    pub fn resume(&self) {
+        self.send(Cmd::Resume)
+    }
+    pub fn stop(&self) {
+        self.gen.fetch_add(1, Ordering::SeqCst);
+        self.send(Cmd::Stop)
+    }
+    pub fn seek(&self, secs: f64) {
+        self.send(Cmd::Seek(secs))
+    }
+    pub fn set_volume(&self, v: f32) {
+        self.send(Cmd::Volume(v.clamp(0.0, 1.0)))
+    }
+    pub fn set_output(&self, device: Option<String>, bit_perfect: bool) {
+        self.send(Cmd::Output { device, bit_perfect })
+    }
+    pub fn status(&self) -> Status {
+        self.status.lock().unwrap().clone()
+    }
+}
+
+struct Session {
+    track_id: String,
+    dec: Decoder,
+    out: Output,
+    rs: Option<Resampler>,
+    pending: Vec<f32>,
+    pos: usize,
+    eof: bool,
+    base: f64,
+    paused: bool,
+    label: String,
+}
+
+struct EngineThread {
+    app: AppHandle,
+    status: Arc<Mutex<Status>>,
+    device: Option<String>,
+    bit_perfect: bool,
+    volume: f32,
+    session: Option<Session>,
+    /// Kept open between tracks when the next track has the same rate and bit depth.
+    idle_out: Option<(Output, u32, Option<u32>)>,
+    last_emit: Instant,
+}
+
+impl EngineThread {
+    fn new(app: AppHandle, status: Arc<Mutex<Status>>, device: Option<String>, bit_perfect: bool, volume: f32) -> Self {
+        Self { app, status, device, bit_perfect, volume, session: None, idle_out: None, last_emit: Instant::now() }
+    }
+
+    fn run(mut self, rx: mpsc::Receiver<Cmd>) {
+        loop {
+            let busy = self.session.as_ref().map(|s| !s.paused).unwrap_or(false);
+            let timeout = if busy { Duration::from_millis(5) } else { Duration::from_millis(100) };
+            match rx.recv_timeout(timeout) {
+                Ok(cmd) => self.handle(cmd),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            while let Ok(cmd) = rx.try_recv() {
+                self.handle(cmd);
+            }
+            self.pump();
+            if self.last_emit.elapsed() >= Duration::from_millis(200) {
+                self.publish(false);
+            }
+        }
+    }
+
+    fn handle(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Load { gen: _, track_id, source, label, reply } => {
+                let r = self.load(track_id, source, label);
+                if let Err(e) = &r {
+                    let mut s = self.status.lock().unwrap();
+                    s.state = "error".into();
+                    s.error = Some(e.clone());
+                }
+                self.publish(true);
+                let _ = reply.send(r);
+            }
+            Cmd::Pause => {
+                if let Some(s) = &mut self.session {
+                    s.paused = true;
+                    s.out.shared.paused.store(true, Ordering::Relaxed);
+                }
+                self.publish(true);
+            }
+            Cmd::Resume => {
+                if let Some(s) = &mut self.session {
+                    s.paused = false;
+                    s.out.shared.paused.store(false, Ordering::Relaxed);
+                }
+                self.publish(true);
+            }
+            Cmd::Stop => {
+                self.end_session(false);
+                let mut s = self.status.lock().unwrap();
+                s.state = "idle".into();
+                s.track_id = None;
+                s.position = 0.0;
+                drop(s);
+                self.publish(true);
+            }
+            Cmd::Seek(secs) => {
+                if let Some(s) = &mut self.session {
+                    match s.dec.seek(secs) {
+                        Ok(actual) => {
+                            s.out.flush();
+                            s.pending.clear();
+                            s.pos = 0;
+                            s.eof = false;
+                            s.base = actual;
+                            if let Some(rs) = &mut s.rs {
+                                rs.reset();
+                            }
+                        }
+                        Err(e) => log::warn!("{e}"),
+                    }
+                }
+                self.publish(true);
+            }
+            Cmd::Volume(v) => {
+                self.volume = v;
+                if let Some(s) = &self.session {
+                    s.out.shared.volume.store(v.to_bits(), Ordering::Relaxed);
+                }
+                if let Some((o, _, _)) = &self.idle_out {
+                    o.shared.volume.store(v.to_bits(), Ordering::Relaxed);
+                }
+                self.status.lock().unwrap().volume = v;
+                self.publish(true);
+            }
+            Cmd::Output { device, bit_perfect } => {
+                self.device = device;
+                self.bit_perfect = bit_perfect;
+                self.idle_out = None;
+                // Re-open the current track on the new device at the same position.
+                if let Some(s) = self.session.take() {
+                    let pos = s.base + s.out.shared.played_frames.load(Ordering::Relaxed) as f64 / s.out.rate as f64;
+                    let paused = s.paused;
+                    let (id, label) = (s.track_id.clone(), s.label.clone());
+                    let dec = s.dec;
+                    drop(s.out);
+                    if let Err(e) = self.start(id, dec, label, pos, paused) {
+                        self.status.lock().unwrap().error = Some(e);
+                    }
+                }
+                self.publish(true);
+            }
+        }
+    }
+
+    fn load(&mut self, track_id: String, source: Source, label: String) -> Result<(), String> {
+        let dec = Decoder::open(source)?;
+        self.start(track_id, dec, label, 0.0, false)
+    }
+
+    fn start(
+        &mut self,
+        track_id: String,
+        mut dec: Decoder,
+        label: String,
+        at: f64,
+        paused: bool,
+    ) -> Result<(), String> {
+        // Retire the previous track; keep its device open if the format matches.
+        if let Some(prev) = self.session.take() {
+            prev.out.flush();
+            let (r, b) = (prev.dec.rate, prev.dec.info.bits);
+            self.idle_out = Some((prev.out, r, b));
+        }
+        let reuse = match &self.idle_out {
+            Some((o, r, b)) => {
+                *r == dec.rate
+                    && (!o.is_exclusive() || *b == dec.info.bits)
+                    && !o.shared.failed.load(Ordering::Relaxed)
+                    && o.channels >= dec.channels.min(2)
+            }
+            None => false,
+        };
+        let out = if reuse {
+            self.idle_out.take().unwrap().0
+        } else {
+            self.idle_out = None; // release exclusive devices before reopening
+            output::open(self.device.as_deref(), dec.rate, dec.channels, dec.info.bits, self.bit_perfect, self.volume)?
+        };
+        out.shared.volume.store(self.volume.to_bits(), Ordering::Relaxed);
+        out.shared.paused.store(paused, Ordering::Relaxed);
+        out.shared.played_frames.store(0, Ordering::Relaxed);
+
+        let rs = if out.rate != dec.rate { Some(Resampler::new(dec.rate, out.rate, out.channels)?) } else { None };
+        let mut base = 0.0;
+        if at > 0.5 {
+            base = dec.seek(at).unwrap_or(0.0);
+        }
+        {
+            let mut s = self.status.lock().unwrap();
+            s.state = if paused { "paused" } else { "playing" }.into();
+            s.track_id = Some(track_id.clone());
+            s.duration = dec.duration;
+            s.position = base;
+            s.source = Some(dec.info.clone());
+            let mut info = out.info.clone();
+            info.resampled = rs.is_some();
+            if rs.is_some() {
+                info.bit_perfect = false;
+            }
+            s.output = Some(info);
+            s.label = Some(label.clone());
+            s.error = None;
+        }
+        self.session =
+            Some(Session { track_id, dec, out, rs, pending: vec![], pos: 0, eof: false, base, paused, label });
+        Ok(())
+    }
+
+    fn end_session(&mut self, keep_device: bool) {
+        if let Some(s) = self.session.take() {
+            if keep_device {
+                let (r, b) = (s.dec.rate, s.dec.info.bits);
+                self.idle_out = Some((s.out, r, b));
+            }
+        }
+        if !keep_device {
+            self.idle_out = None;
+        }
+    }
+
+    /// Moves decoded audio into the ring buffer until it's full.
+    fn pump(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        if s.paused {
+            return;
+        }
+        if s.out.shared.failed.load(Ordering::Relaxed) {
+            let id = s.track_id.clone();
+            self.end_session(false);
+            let mut st = self.status.lock().unwrap();
+            st.state = "error".into();
+            st.error = Some("The audio device stopped responding (unplugged or taken by another app).".into());
+            st.track_id = Some(id);
+            drop(st);
+            self.publish(true);
+            return;
+        }
+        let ch_out = s.out.channels;
+        loop {
+            let free = s.out.producer.slots();
+            if free < ch_out {
+                break;
+            }
+            if s.pos >= s.pending.len() {
+                if s.eof {
+                    break;
+                }
+                match s.dec.next() {
+                    Some(Ok(samples)) => {
+                        let mapped = remap(&samples, s.dec.channels, ch_out);
+                        s.pending = match &mut s.rs {
+                            Some(rs) => rs.process(&mapped),
+                            None => mapped,
+                        };
+                        s.pos = 0;
+                    }
+                    Some(Err(e)) => {
+                        log::error!("decode: {e}");
+                        s.eof = true;
+                    }
+                    None => {
+                        s.eof = true;
+                        if let Some(rs) = &mut s.rs {
+                            s.pending = rs.flush();
+                            s.pos = 0;
+                        }
+                    }
+                }
+                continue;
+            }
+            let avail = s.pending.len() - s.pos;
+            let n = (free.min(avail) / ch_out) * ch_out;
+            if n == 0 {
+                break;
+            }
+            if let Ok(chunk) = s.out.producer.write_chunk_uninit(n) {
+                chunk.fill_from_iter(s.pending[s.pos..s.pos + n].iter().copied());
+            }
+            s.pos += n;
+        }
+
+        // Finished: decoder drained and the device has played everything.
+        if s.eof && s.pos >= s.pending.len() && s.out.buffered() == 0 {
+            let id = s.track_id.clone();
+            self.end_session(true);
+            {
+                let mut st = self.status.lock().unwrap();
+                st.state = "ended".into();
+                st.position = st.duration;
+            }
+            self.publish(true);
+            let _ = self.app.emit("player://ended", json!({ "trackId": id }));
+        }
+    }
+
+    fn publish(&mut self, force: bool) {
+        let mut st = self.status.lock().unwrap();
+        if let Some(s) = &self.session {
+            st.position = s.base + s.out.shared.played_frames.load(Ordering::Relaxed) as f64 / s.out.rate as f64;
+            if st.duration > 0.0 {
+                st.position = st.position.min(st.duration);
+            }
+            st.state = if s.paused { "paused" } else { "playing" }.into();
+        } else if !force {
+            return;
+        }
+        st.volume = self.volume;
+        let snapshot = st.clone();
+        drop(st);
+        self.last_emit = Instant::now();
+        let _ = self.app.emit("player://status", snapshot);
+    }
+}

@@ -1,0 +1,176 @@
+mod audio;
+mod commands;
+mod group;
+mod hls;
+mod library;
+mod mixes;
+mod oauth;
+mod settings;
+mod soundcloud;
+mod spotify;
+mod state;
+mod util;
+
+use std::borrow::Cow;
+use tauri::http::{Request, Response};
+use tauri::{Manager, Runtime, UriSchemeContext};
+use tauri_plugin_deep_link::DeepLinkExt;
+
+/// Serves extracted cover art: `cover://localhost/<file>` (http://cover.localhost/<file> on Windows).
+fn cover_protocol<R: Runtime>(ctx: UriSchemeContext<'_, R>, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let not_found = || Response::builder().status(404).body(Cow::Borrowed(&[][..])).unwrap();
+    let Ok(dir) = ctx.app_handle().path().app_data_dir() else { return not_found() };
+    let name = util::percent_decode(req.uri().path().trim_start_matches('/'));
+    // basename only: no path traversal
+    let Some(file) = std::path::Path::new(&name).file_name() else { return not_found() };
+    let path = dir.join("covers").join(file);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let mime = if name.ends_with(".png") { "image/png" } else { "image/jpeg" };
+            Response::builder()
+                .header("Content-Type", mime)
+                .header("Cache-Control", "max-age=31536000, immutable")
+                .body(Cow::Owned(bytes))
+                .unwrap()
+        }
+        Err(_) => not_found(),
+    }
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        // Must be first: a second launch (e.g. clicking an invite link while Tempo is open)
+        // forwards its arguments here and exits; the deep-link plugin picks the URL out of them.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            for arg in argv.iter().skip(1) {
+                if arg.starts_with("tempo://") {
+                    group::handle_link(app, arg);
+                }
+            }
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .register_uri_scheme_protocol("cover", cover_protocol)
+        .setup(|app| {
+            let paths = app.path();
+            let data_dir = paths.app_data_dir()?;
+            let config_dir = paths.app_config_dir()?;
+            let cache_dir = paths.app_cache_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            std::fs::create_dir_all(&cache_dir)?;
+            let music = paths
+                .audio_dir()
+                .or_else(|_| paths.home_dir().map(|h| h.join("Music")))
+                .unwrap_or_else(|_| data_dir.clone());
+
+            let settings_path = config_dir.join("settings.json");
+            let settings = settings::Settings::load(&settings_path, music.join("Tempo"));
+            let _ = std::fs::create_dir_all(&settings.library_dir);
+
+            let engine = audio::Engine::new(
+                app.handle().clone(),
+                settings.output_device.clone(),
+                settings.bit_perfect,
+                settings.volume,
+            );
+            let http = reqwest::Client::builder().user_agent("Tempo/0.1").build()?;
+            let http_noredirect = reqwest::Client::builder()
+                .user_agent("Tempo/0.1")
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?;
+
+            app.manage(state::AppState::new(
+                http,
+                http_noredirect,
+                settings,
+                settings_path,
+                settings::TokenStore::new(data_dir.clone()),
+                library::Library::open(&data_dir),
+                mixes::Mixes::open(&data_dir),
+                engine,
+                cache_dir,
+            ));
+
+            // tempo://join?... invite links
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                // The installer registers the scheme; this also covers portable/dev builds.
+                let _ = app.deep_link().register_all();
+            }
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                for url in event.urls() {
+                    group::handle_link(&handle, url.as_str());
+                }
+            });
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                for url in urls {
+                    group::handle_link(app.handle(), url.as_str());
+                }
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::settings_get,
+            commands::settings_set,
+            commands::open_url,
+            commands::reveal,
+            commands::library_list,
+            commands::library_import_dialog,
+            commands::library_import,
+            commands::library_add_folder,
+            commands::library_remove_folder,
+            commands::library_remove,
+            commands::library_rescan,
+            commands::library_choose_dir,
+            commands::sp_status,
+            commands::sp_login,
+            commands::sp_logout,
+            commands::sp_saved,
+            commands::sp_playlists,
+            commands::sp_playlist,
+            commands::sp_search,
+            commands::sp_devices,
+            commands::sp_play,
+            commands::sp_resume,
+            commands::sp_pause,
+            commands::sp_seek,
+            commands::sp_volume,
+            commands::sp_state,
+            commands::sc_status,
+            commands::sc_login,
+            commands::sc_logout,
+            commands::sc_likes,
+            commands::sc_mine,
+            commands::sc_playlists,
+            commands::sc_playlist,
+            commands::sc_search,
+            commands::sc_save_original,
+            commands::engine_play,
+            commands::engine_pause,
+            commands::engine_resume,
+            commands::engine_stop,
+            commands::engine_seek,
+            commands::engine_volume,
+            commands::engine_status,
+            commands::engine_devices,
+            commands::mix_list,
+            commands::mix_get,
+            commands::mix_create,
+            commands::mix_rename,
+            commands::mix_delete,
+            commands::mix_add,
+            commands::mix_remove,
+            commands::mix_move,
+            commands::group_take_link,
+            commands::group_host_local,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Tempo");
+}
