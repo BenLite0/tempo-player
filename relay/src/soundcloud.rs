@@ -4,6 +4,7 @@
 //! people who are currently in a session. The audio itself comes from SoundCloud's signed CDN links,
 //! which the listener's Tempo downloads directly; the secret never leaves the relay.
 use crate::hub::Hub;
+use crate::keys::Keys;
 use axum::body::Body;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -163,6 +164,90 @@ fn json_error(status: StatusCode, msg: &str) -> Response {
 pub struct ScState {
     pub hub: Arc<Hub>,
     pub broker: Option<Arc<Broker>>,
+    pub keys: Option<Arc<Keys>>,
+}
+
+/// Who is asking: someone in a session, or a friend with an access key.
+enum Caller {
+    Member,
+    Key(String),
+}
+
+fn caller(st: &ScState, headers: &HeaderMap) -> Option<Caller> {
+    let h = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    if let Some(keys) = &st.keys {
+        if let Some(info) = keys.verify(&h("x-tempo-key")) {
+            return Some(Caller::Key(info.id));
+        }
+    }
+    st.hub.is_member(&h("x-tempo-room"), &h("x-tempo-client")).then_some(Caller::Member)
+}
+
+const NO_ACCESS: &str = "SoundCloud through this relay needs an invite from its owner, or being in a listening session.";
+
+/// `GET /soundcloud/config`: the app's Client ID (public), for signing in.
+pub async fn config(State(st): State<ScState>, headers: HeaderMap) -> Response {
+    let Some(broker) = &st.broker else {
+        return json_error(StatusCode::NOT_FOUND, "This relay doesn't have SoundCloud set up.");
+    };
+    if !matches!(caller(&st, &headers), Some(Caller::Key(_))) {
+        return json_error(StatusCode::FORBIDDEN, NO_ACCESS);
+    }
+    axum::Json(json!({ "clientId": broker.id })).into_response()
+}
+
+/// `POST /soundcloud/token`: finishes a friend's own SoundCloud sign-in (or refreshes it) by adding
+/// the app secret, which only the relay has. Body: `{grantType, code, redirectUri, codeVerifier}`
+/// or `{grantType: "refresh_token", refreshToken}`.
+pub async fn token(State(st): State<ScState>, headers: HeaderMap, axum::Json(body): axum::Json<Value>) -> Response {
+    let Some(broker) = &st.broker else {
+        return json_error(StatusCode::NOT_FOUND, "This relay doesn't have SoundCloud set up.");
+    };
+    if !matches!(caller(&st, &headers), Some(Caller::Key(_))) {
+        return json_error(StatusCode::FORBIDDEN, NO_ACCESS);
+    }
+    let s = |k: &str| body[k].as_str().unwrap_or("").to_string();
+    let mut form: Vec<(&str, String)> = vec![("client_id", broker.id.clone()), ("client_secret", broker.secret.clone())];
+    match s("grantType").as_str() {
+        "authorization_code" => {
+            // Only Tempo's own local sign-in page may receive codes.
+            if !s("redirectUri").starts_with("http://127.0.0.1:") {
+                return json_error(StatusCode::BAD_REQUEST, "Unexpected redirect URI.");
+            }
+            form.extend([
+                ("grant_type", "authorization_code".to_string()),
+                ("code", s("code")),
+                ("redirect_uri", s("redirectUri")),
+                ("code_verifier", s("codeVerifier")),
+            ]);
+        }
+        "refresh_token" => form.extend([("grant_type", "refresh_token".to_string()), ("refresh_token", s("refreshToken"))]),
+        _ => return json_error(StatusCode::BAD_REQUEST, "Unsupported grant type."),
+    }
+    let res = match broker.http.post(AUTH).header("accept", "application/json; charset=utf-8").form(&form).send().await {
+        Ok(r) => r,
+        Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
+    };
+    let code = StatusCode::from_u16(res.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let v: Value = res.json().await.unwrap_or(Value::Null);
+    (code, axum::Json(v)).into_response()
+}
+
+/// `POST /soundcloud/keys` with `Authorization: Bearer <ADMIN_KEY>` and `{name}`: creates an invite.
+pub async fn create_key(State(st): State<ScState>, headers: HeaderMap, axum::Json(body): axum::Json<Value>) -> Response {
+    let Some(keys) = &st.keys else {
+        return json_error(StatusCode::NOT_FOUND, "Set ADMIN_KEY on the relay to create invites.");
+    };
+    let presented = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if !keys.admin_ok(presented) {
+        return json_error(StatusCode::UNAUTHORIZED, "Wrong admin key.");
+    }
+    let (key, id) = keys.issue(body["name"].as_str().unwrap_or(""));
+    axum::Json(json!({ "key": key, "id": id, "soundcloud": st.broker.is_some() })).into_response()
 }
 
 /// `GET /sc/{*path}` with headers `x-tempo-room` and `x-tempo-client` naming a current session member.
@@ -175,13 +260,18 @@ pub async fn proxy(
     let Some(broker) = st.broker.clone() else {
         return json_error(StatusCode::NOT_FOUND, "This relay doesn't have SoundCloud set up.");
     };
-    let h = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    if !st.hub.is_member(&h("x-tempo-room"), &h("x-tempo-client")) {
-        return json_error(StatusCode::FORBIDDEN, "SoundCloud through the relay is only for people in a session.");
-    }
+    let Some(who) = caller(&st, &headers) else {
+        return json_error(StatusCode::FORBIDDEN, NO_ACCESS);
+    };
     let Some(kind) = allowed_path(&path) else {
         return json_error(StatusCode::NOT_FOUND, "Not available through the relay.");
     };
+    // Each invite gets a daily play allowance so one person can't use up the app's shared limit.
+    if let (Caller::Key(id), "streams" | "download", Some(keys)) = (&who, kind, &st.keys) {
+        if !keys.allow_play(id) {
+            return json_error(StatusCode::TOO_MANY_REQUESTS, "You've reached today's SoundCloud limit on this relay. It resets at midnight UTC.");
+        }
+    }
     let url = format!("{API}/{}", path.trim_matches('/'));
     let query = if kind == "search" { filter_query(raw.as_deref()) } else { vec![] };
 

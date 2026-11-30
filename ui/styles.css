@@ -344,3 +344,15 @@ body.guest #btn-play, body.guest #seek { opacity: .35; pointer-events: none; }
 .nav-title .chev svg { width: 12px; height: 12px; }
 .nav-section.collapsed .chev { transform: rotate(0deg); }
 .nav-section.collapsed { margin-bottom: 8px; }
+
+/* ---------- settings: inline input + button, expandable sections ---------- */
+.inline-field { display: flex; gap: 8px; }
+.inline-field input { flex: 1; min-width: 0; }
+.set-more { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.set-more summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); list-style: none; display: flex; align-items: center; gap: 6px; }
+.set-more summary::-webkit-details-marker { display: none; }
+.set-more summary::before { content: '›'; display: inline-block; transition: transform .15s; font-size: 16px; line-height: 1; }
+.set-more[open] summary::before { transform: rotate(90deg); }
+.set-more summary:hover { color: var(--text); }
+.set-more > p { margin-top: 10px; }
+.set-more code { font-family: var(--mono); font-size: 12px; background: var(--bg); padding: 1px 5px; border-radius: 4px; }

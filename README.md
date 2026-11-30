@@ -60,14 +60,20 @@ Spotify only lets apps like Tempo see the songs in playlists **you own or collab
 
 ## Connecting SoundCloud
 
-Only **one** SoundCloud app is needed for you and all your friends. SoundCloud only issues API keys to **Artist Pro** accounts, so you make it once and friends never need keys:
+SoundCloud only issues API keys to **Artist Pro** accounts, so **one** person (you) makes an app and everyone else uses it through your relay. Friends never see your keys.
 
-- **For Listen together:** put the keys on your relay (see *Where the session runs* below). Everyone in a session can then play and search SoundCloud without any setup, and the secret never leaves your server.
-- **For browsing your own likes and playlists:** connect SoundCloud in Tempo's Settings with the same keys.
+**You (the app owner):**
+1. Register an app at <https://developers.soundcloud.com/docs/api/register-app> with the Redirect URI `http://127.0.0.1:43117/soundcloud/callback`.
+2. Put its keys on your relay as `SOUNDCLOUD_CLIENT_ID` and `SOUNDCLOUD_CLIENT_SECRET` (Render asks for them when you deploy; see *Where the session runs*).
+3. In Tempo, open **Settings → SoundCloud → Your own SoundCloud app**, paste the same keys, and click **Connect SoundCloud** to see your own likes and playlists.
 
-1. SoundCloud only issues API keys to **Artist Pro** accounts. Registration is self-service at <https://developers.soundcloud.com/docs/api/register-app>.
-2. Add the Redirect URI `http://127.0.0.1:43117/soundcloud/callback`.
-3. Paste the **Client ID** and **Client Secret** into Tempo → Settings, then click **Connect SoundCloud**.
+**Your friends:** in Tempo, open **Settings → SoundCloud → Share SoundCloud with friends**, paste your relay's `ADMIN_KEY` (Render generates it; find it in the service's **Environment** tab), type a friend's name and click **Create invite**. Send them the link. When they open it, Tempo:
+- can **search and play** SoundCloud right away, with no sign-in, and
+- offers **Sign in to your SoundCloud** so they see their own likes and playlists. Their login goes through SoundCloud's normal page; your relay only adds the app secret to finish it.
+
+How it works: SoundCloud's keys identify the *app*, not the listener. Your relay holds them, checks the friend's invite, and answers on its behalf; the audio itself downloads straight from SoundCloud. Each invite is limited to `KEY_DAILY_LIMIT` plays a day (default 1000) so nobody can use up the app's shared allowance of 15,000 plays a day. To cancel an invite, add its id (shown when you create it) to `REVOKED_KEYS` on the relay; to cancel all of them, change `ADMIN_KEY`.
+
+In a **Listen together** session, everyone can play and search SoundCloud through the relay even without an invite.
 
 ## Listen together
 

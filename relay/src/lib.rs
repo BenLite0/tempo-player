@@ -10,6 +10,7 @@
 //! - `GET /api/room/{code}`  – whether a session exists and its host is online
 //! - `GET /ws/{code}?role=host|guest&id=&name=&secret=` – the WebSocket
 pub mod hub;
+pub mod keys;
 pub mod soundcloud;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -34,6 +35,12 @@ pub struct Config {
     /// SoundCloud app credentials (Client ID, Client Secret). When set, people in a session can
     /// search and play SoundCloud through the relay without keys of their own.
     pub soundcloud: Option<(String, String)>,
+    /// Signs friends' access keys (`ADMIN_KEY`); keys are disabled without it.
+    pub admin_key: Option<String>,
+    /// Key ids to reject (`REVOKED_KEYS`, comma-separated).
+    pub revoked_keys: String,
+    /// SoundCloud plays per access key per day (`KEY_DAILY_LIMIT`).
+    pub key_daily_limit: u32,
 }
 
 #[derive(Clone)]
@@ -54,15 +61,24 @@ pub fn router(cfg: Config) -> Router {
         }
     });
     let broker = cfg.soundcloud.clone().map(|(id, secret)| Arc::new(soundcloud::Broker::new(id, secret)));
+    let keys = cfg
+        .admin_key
+        .clone()
+        .filter(|k| k.len() >= 16)
+        .map(|k| Arc::new(keys::Keys::new(k, &cfg.revoked_keys, cfg.key_daily_limit.max(1))));
     let sc = Router::new()
         .route("/sc/{*path}", get(soundcloud::proxy))
-        .with_state(soundcloud::ScState { hub: hub.clone(), broker: broker.clone() });
+        .route("/soundcloud/config", get(soundcloud::config))
+        .route("/soundcloud/token", axum::routing::post(soundcloud::token))
+        .route("/soundcloud/keys", axum::routing::post(soundcloud::create_key))
+        .with_state(soundcloud::ScState { hub: hub.clone(), broker: broker.clone(), keys });
     let state = AppState { hub, cfg: Arc::new(cfg), soundcloud: broker.is_some() };
     Router::new()
         .route("/", get(index))
         .route("/health", get(|| async { "ok" }))
         .route("/join/{code}", get(join_page))
         .route("/api/room/{code}", get(room_info))
+        .route("/connect/{key}", get(connect_page))
         .route("/ws/{code}", get(ws_upgrade))
         .with_state(state)
         .merge(sc)
@@ -148,6 +164,31 @@ async fn join_page(State(st): State<AppState>, Path(code): Path<String>, headers
         auto = if live { format!("setTimeout(function(){{location.href={}}},300)", serde_json::to_string(&deep).unwrap()) } else { String::new() },
     );
     ([(header::CACHE_CONTROL, "no-store")], Html(html)).into_response()
+}
+
+/// The page an access-key invite opens: hands the key to Tempo via `tempo://soundcloud?...`.
+async fn connect_page(State(st): State<AppState>, Path(key): Path<String>, headers: HeaderMap) -> Response {
+    if !key.starts_with("tk1.") || key.len() > 200 {
+        return (StatusCode::NOT_FOUND, "Not a Tempo invite").into_response();
+    }
+    let base = base_url(&st.cfg, &headers);
+    let deep = format!("tempo://soundcloud?relay={}&key={}", pct(&base), pct(&key));
+    let html = format!(
+        r#"<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width">
+<meta name=robots content=noindex><title>SoundCloud in Tempo</title>
+<body style="{BODY}"><div style="text-align:center;max-width:440px">
+<div style="width:56px;height:56px;border-radius:50%;background:#eb5e28;margin:0 auto 18px;display:grid;place-items:center;font-weight:800;font-size:26px;color:#252422">T</div>
+<h2 style="margin:0 0 6px">You've been given SoundCloud in Tempo</h2>
+<p style="color:#ccc5b9;margin:0 0 22px">Search and play SoundCloud, and sign in to see your own likes and playlists. No API keys needed.</p>
+<a href="{deep_e}" style="display:inline-block;background:#eb5e28;color:#252422;font-weight:700;padding:12px 22px;border-radius:999px;text-decoration:none">Open in Tempo</a>
+<p style="color:#ccc5b9;font-size:14px;margin-top:26px">Don't have Tempo? <a style="color:#eb5e28" href="{dl}">Download it</a>, then open this link again.</p>
+<p style="color:#8f887d;font-size:12px">Keep this link to yourself: it's your personal invite.</p></div>
+<script>setTimeout(function(){{location.href={deep_js}}},300)</script>"#,
+        deep_e = esc(&deep),
+        dl = esc(&st.cfg.download_url),
+        deep_js = serde_json::to_string(&deep).unwrap(),
+    );
+    ([(header::CACHE_CONTROL, "no-store"), (header::REFERRER_POLICY, "no-referrer")], Html(html)).into_response()
 }
 
 async fn ws_upgrade(

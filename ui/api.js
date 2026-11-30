@@ -56,7 +56,10 @@ export const api = {
     playlists: () => invoke('sc_playlists'),
     playlist: (urn, cursor) => invoke('sc_playlist', { urn, cursor }),
     search: (q, cursor) => invoke('sc_search', { q, cursor }),
-    saveOriginal: (track) => invoke('sc_save_original', { track })
+    saveOriginal: (track) => invoke('sc_save_original', { track }),
+    useInvite: (relay, key) => invoke('sc_relay_set', { relay, key }),
+    removeInvite: () => invoke('sc_relay_clear'),
+    createInvite: (name) => invoke('sc_create_invite', { name })
   },
 
   mixes: {

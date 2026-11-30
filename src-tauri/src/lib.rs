@@ -175,6 +175,9 @@ pub fn run() {
             commands::group_take_link,
             commands::group_host_local,
             commands::group_set_context,
+            commands::sc_relay_set,
+            commands::sc_relay_clear,
+            commands::sc_create_invite,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tempo");

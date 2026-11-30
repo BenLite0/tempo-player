@@ -17,3 +17,10 @@ services:
         sync: false
       - key: SOUNDCLOUD_CLIENT_SECRET
         sync: false
+      # Password for creating SoundCloud invites from Tempo. Render generates a random one;
+      # copy it from the service's Environment tab into Tempo → Settings → SoundCloud.
+      - key: ADMIN_KEY
+        generateValue: true
+      # SoundCloud plays per invite per day (optional, default 1000)
+      - key: KEY_DAILY_LIMIT
+        value: "1000"

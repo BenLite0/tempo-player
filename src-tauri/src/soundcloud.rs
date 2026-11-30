@@ -48,12 +48,102 @@ pub struct Page {
     pub next: Option<Value>,
 }
 
-fn creds(st: &AppState) -> Result<(String, String), String> {
+/// Where SoundCloud app credentials come from: your own keys, or a friend's relay (which holds the
+/// secret and finishes sign-ins for you).
+enum Via {
+    Own(String, String),
+    Relay { relay: String, key: String },
+}
+
+fn creds(st: &AppState) -> Result<Via, String> {
     let s = st.settings();
-    if s.soundcloud_client_id.is_empty() || s.soundcloud_client_secret.is_empty() {
-        return Err("Add your SoundCloud Client ID and Client Secret in Settings first.".into());
+    if !s.soundcloud_client_id.is_empty() && !s.soundcloud_client_secret.is_empty() {
+        return Ok(Via::Own(s.soundcloud_client_id, s.soundcloud_client_secret));
     }
-    Ok((s.soundcloud_client_id, s.soundcloud_client_secret))
+    if !s.soundcloud_relay_url.is_empty() && !s.soundcloud_relay_key.is_empty() {
+        return Ok(Via::Relay { relay: s.soundcloud_relay_url, key: s.soundcloud_relay_key });
+    }
+    Err("Add SoundCloud keys in Settings, or open a SoundCloud invite link from a friend.".into())
+}
+
+/// Sign-in steps that need the app secret, done by the relay.
+async fn relay_token(st: &AppState, relay: &str, key: &str, body: Value) -> Result<Value, String> {
+    let res = st
+        .http
+        .post(format!("{}/soundcloud/token", relay.trim_end_matches('/')))
+        .header("x-tempo-key", key)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Couldn't reach the relay: {e}"))?;
+    let ok = res.status().is_success();
+    let v: Value = res.json().await.unwrap_or(Value::Null);
+    if !ok {
+        return Err(format!(
+            "SoundCloud sign-in: {}",
+            v["error_description"].as_str().or(v["error"].as_str()).unwrap_or("the relay refused")
+        ));
+    }
+    Ok(v)
+}
+
+async fn relay_config(st: &AppState, relay: &str, key: &str) -> Result<Value, String> {
+    let res = st
+        .http
+        .get(format!("{}/soundcloud/config", relay.trim_end_matches('/')))
+        .header("x-tempo-key", key.trim())
+        .send()
+        .await
+        .map_err(|e| format!("Couldn't reach {relay}: {e}"))?;
+    let code = res.status().as_u16();
+    let v: Value = res.json().await.unwrap_or(Value::Null);
+    match code {
+        200 => Ok(v),
+        403 => Err("This invite isn't valid (anymore). Ask for a new one.".into()),
+        404 => Err("That relay doesn't offer SoundCloud.".into()),
+        _ => Err(v["error"].as_str().map(String::from).unwrap_or_else(|| format!("Relay error {code}"))),
+    }
+}
+
+pub async fn relay_check(st: &AppState, relay: &str, key: &str) -> Result<(), String> {
+    if !relay.starts_with("http") {
+        return Err("That invite is missing the relay address.".into());
+    }
+    relay_config(st, relay, key).await.map(|_| ())
+}
+
+pub async fn create_invite(st: &AppState, name: &str) -> Result<Value, String> {
+    let s = st.settings();
+    let relay = s.relay_url.trim_end_matches('/').to_string();
+    if relay.is_empty() {
+        return Err("Set your relay server first (Settings → Listen together).".into());
+    }
+    if s.relay_admin_key.is_empty() {
+        return Err("Enter your relay's admin key first.".into());
+    }
+    let res = st
+        .http
+        .post(format!("{relay}/soundcloud/keys"))
+        .bearer_auth(&s.relay_admin_key)
+        .json(&json!({ "name": name }))
+        .send()
+        .await
+        .map_err(|e| format!("Couldn't reach your relay: {e}"))?;
+    let code = res.status().as_u16();
+    let v: Value = res.json().await.unwrap_or(Value::Null);
+    match code {
+        200 => {
+            let key = v["key"].as_str().unwrap_or_default();
+            Ok(json!({
+                "link": format!("{relay}/connect/{key}"),
+                "id": v["id"],
+                "soundcloud": v["soundcloud"],
+            }))
+        }
+        401 => Err("Your relay rejected the admin key. Check it matches ADMIN_KEY on the relay.".into()),
+        404 => Err("Your relay doesn't have invites turned on. Set ADMIN_KEY on it (see README).".into()),
+        _ => Err(v["error"].as_str().map(String::from).unwrap_or_else(|| format!("Relay error {code}"))),
+    }
 }
 
 async fn token_request(st: &AppState, form: &[(&str, &str)]) -> Result<Value, String> {
@@ -88,7 +178,28 @@ fn save_token(st: &AppState, v: &Value) -> Token {
 }
 
 pub async fn login(app: &AppHandle, st: &AppState) -> Result<Value, String> {
-    let (id, secret) = creds(st)?;
+    let (id, secret) = match creds(st)? {
+        Via::Own(id, secret) => (id, secret),
+        Via::Relay { relay, key } => {
+            let cfg = relay_config(st, &relay, &key).await?;
+            let id = cfg["clientId"].as_str().ok_or("The relay didn't send a Client ID")?.to_string();
+            let auth = oauth::authorize(app, &format!("{AUTH}/authorize"), &[("client_id", &id)], CALLBACK).await?;
+            let v = relay_token(
+                st,
+                &relay,
+                &key,
+                json!({
+                    "grantType": "authorization_code",
+                    "code": auth.code,
+                    "redirectUri": auth.redirect_uri,
+                    "codeVerifier": auth.verifier,
+                }),
+            )
+            .await?;
+            save_token(st, &v);
+            return Ok(status(st).await);
+        }
+    };
     let auth = oauth::authorize(app, &format!("{AUTH}/authorize"), &[("client_id", &id)], CALLBACK).await?;
     let v = token_request(
         st,
@@ -117,13 +228,19 @@ async fn access_token(st: &AppState) -> Result<String, String> {
     if now_ms() < t.expires_at {
         return Ok(t.access_token);
     }
-    let (id, secret) = creds(st)?;
     let refresh = t.refresh_token.ok_or("SoundCloud session expired — reconnect in Settings.")?;
-    let v = token_request(
-        st,
-        &[("grant_type", "refresh_token"), ("client_id", &id), ("client_secret", &secret), ("refresh_token", &refresh)],
-    )
-    .await?;
+    let v = match creds(st)? {
+        Via::Own(id, secret) => {
+            token_request(
+                st,
+                &[("grant_type", "refresh_token"), ("client_id", &id), ("client_secret", &secret), ("refresh_token", &refresh)],
+            )
+            .await?
+        }
+        Via::Relay { relay, key } => {
+            relay_token(st, &relay, &key, json!({ "grantType": "refresh_token", "refreshToken": refresh })).await?
+        }
+    };
     Ok(save_token(st, &v).access_token)
 }
 
@@ -134,37 +251,48 @@ fn expire(st: &AppState) {
     }
 }
 
-/// When you haven't signed in to SoundCloud yourself but you're in a listening session whose relay
-/// offers SoundCloud, requests go through the relay (which holds the app credentials).
-fn relay(st: &AppState) -> Option<crate::group::RelayContext> {
+/// Who vouches for us at a relay when we aren't signed in to SoundCloud ourselves.
+enum RelayAuth {
+    /// A personal invite key: works any time.
+    Key { relay: String, key: String },
+    /// Being in a listening session on that relay.
+    Session(crate::group::RelayContext),
+}
+
+/// When you haven't signed in to SoundCloud yourself, public requests (search, playback) go
+/// through a relay that holds the app credentials: yours via an invite, or the session's.
+fn relay(st: &AppState) -> Option<RelayAuth> {
     if st.tokens.get("soundcloud").is_some() {
         return None;
     }
-    st.group.sc_relay.lock().unwrap().clone()
+    let s = st.settings();
+    if !s.soundcloud_relay_url.is_empty() && !s.soundcloud_relay_key.is_empty() {
+        return Some(RelayAuth::Key { relay: s.soundcloud_relay_url, key: s.soundcloud_relay_key });
+    }
+    st.group.sc_relay.lock().unwrap().clone().map(RelayAuth::Session)
 }
 
-async fn relay_get(
-    st: &AppState,
-    r: &crate::group::RelayContext,
-    url_or_path: &str,
-    query: &[(&str, String)],
-) -> Result<Value, String> {
+async fn relay_get(st: &AppState, r: &RelayAuth, url_or_path: &str, query: &[(&str, String)]) -> Result<Value, String> {
     let path = url_or_path.strip_prefix(API).unwrap_or(url_or_path);
-    let url = format!("{}/sc{}", r.relay.trim_end_matches('/'), path);
-    let res = st
-        .http
-        .get(&url)
-        .query(query)
-        .header("x-tempo-room", &r.room)
-        .header("x-tempo-client", &r.client_id)
+    let base = match r {
+        RelayAuth::Key { relay, .. } => relay,
+        RelayAuth::Session(c) => &c.relay,
+    };
+    let url = format!("{}/sc{}", base.trim_end_matches('/'), path);
+    let mut req = st.http.get(&url).query(query);
+    req = match r {
+        RelayAuth::Key { key, .. } => req.header("x-tempo-key", key),
+        RelayAuth::Session(c) => req.header("x-tempo-room", &c.room).header("x-tempo-client", &c.client_id),
+    };
+    let res = req
         .send()
         .await
-        .map_err(|e| format!("Couldn't reach the session's relay: {e}"))?;
+        .map_err(|e| format!("Couldn't reach the relay: {e}"))?;
     let code = res.status().as_u16();
     let v: Value = res.json().await.unwrap_or(Value::Null);
     if !(200..300).contains(&code) {
         return Err(format!(
-            "SoundCloud (through the session): {}",
+            "SoundCloud (through the relay): {}",
             v["error"].as_str().or(v["message"].as_str()).map(String::from).unwrap_or(code.to_string())
         ));
     }
@@ -255,7 +383,13 @@ fn page(v: Value) -> Page {
 
 pub async fn status(st: &AppState) -> Value {
     if st.tokens.get("soundcloud").is_none() {
-        return json!({ "connected": false });
+        let s = st.settings();
+        return json!({
+            "connected": false,
+            // can search & play via an invite, and sign in without keys
+            "invite": !s.soundcloud_relay_key.is_empty() && !s.soundcloud_relay_url.is_empty(),
+            "canSignIn": creds(st).is_ok(),
+        });
     }
     match get(st, "/me", &[]).await {
         Ok(me) => json!({ "connected": true, "name": me["username"] }),

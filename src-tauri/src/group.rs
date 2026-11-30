@@ -89,6 +89,7 @@ pub async fn start_local_relay(
                 download_url: "https://github.com/BenLite0/tempo-player/releases/latest".into(),
                 // Hosting from this computer: lend guests your own SoundCloud app, if you have one.
                 soundcloud,
+                ..Default::default()
             };
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = tempo_relay::serve(listener, cfg).await {

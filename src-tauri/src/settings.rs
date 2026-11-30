@@ -28,6 +28,11 @@ pub struct Settings {
     pub spotify_playback: String,
     /// Sidebar sections the user has collapsed ("mixes", "local", "spotify", "soundcloud").
     pub nav_collapsed: Vec<String>,
+    /// SoundCloud through a friend's relay: its address and your personal invite key.
+    pub soundcloud_relay_url: String,
+    pub soundcloud_relay_key: String,
+    /// Your own relay's ADMIN_KEY, for creating SoundCloud invites (relay owners only).
+    pub relay_admin_key: String,
 }
 
 impl Default for Settings {
@@ -48,6 +53,9 @@ impl Default for Settings {
             group_allow_suggestions: true,
             spotify_playback: "app".into(),
             nav_collapsed: vec![],
+            soundcloud_relay_url: String::new(),
+            soundcloud_relay_key: String::new(),
+            relay_admin_key: String::new(),
         }
     }
 }

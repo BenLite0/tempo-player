@@ -25,6 +25,11 @@ pub fn settings_get(state: State<'_, AppState>) -> Value {
     if !s.soundcloud_client_secret.is_empty() {
         v["soundcloudClientSecret"] = json!(SECRET_MASK);
     }
+    if !s.relay_admin_key.is_empty() {
+        v["relayAdminKey"] = json!(SECRET_MASK);
+    }
+    // The invite key is personal; the UI only needs to know there is one.
+    v["soundcloudRelayKey"] = json!(!s.soundcloud_relay_key.is_empty());
     v["redirects"] = json!({
         "spotify": redirect_uri(spotify::CALLBACK),
         "soundcloud": redirect_uri(soundcloud::CALLBACK),
@@ -49,16 +54,17 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "groupAllowSuggestions",
         "spotifyPlayback",
         "navCollapsed",
+        "relayAdminKey",
     ];
     let before = state.settings();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
     for key in ALLOWED {
         if let Some(v) = patch.get(*key) {
-            if *key == "soundcloudClientSecret" && v.as_str() == Some(SECRET_MASK) {
+            if (*key == "soundcloudClientSecret" || *key == "relayAdminKey") && v.as_str() == Some(SECRET_MASK) {
                 continue;
             }
             let v = match v.as_str() {
-                Some(s) if key.ends_with("Id") || key.ends_with("Secret") => json!(s.trim()),
+                Some(s) if key.ends_with("Id") || key.ends_with("Secret") || key.ends_with("Key") => json!(s.trim()),
                 _ => v.clone(),
             };
             current[*key] = v;
@@ -304,6 +310,35 @@ pub async fn sc_status(state: State<'_, AppState>) -> R<Value> {
 #[tauri::command]
 pub async fn sc_login(app: AppHandle, state: State<'_, AppState>) -> R<Value> {
     soundcloud::login(&app, &state).await
+}
+/// Uses a SoundCloud invite from someone's relay (checked before saving).
+#[tauri::command]
+pub async fn sc_relay_set(app: AppHandle, state: State<'_, AppState>, relay: String, key: String) -> R<()> {
+    soundcloud::relay_check(&state, &relay, &key).await?;
+    let relay = relay.trim().trim_end_matches('/').to_string();
+    state.update_settings(|s| {
+        s.soundcloud_relay_url = relay;
+        s.soundcloud_relay_key = key.trim().to_string();
+    })?;
+    let _ = app.emit("settings://changed", ());
+    Ok(())
+}
+#[tauri::command]
+pub fn sc_relay_clear(app: AppHandle, state: State<'_, AppState>) -> R<()> {
+    if state.settings().soundcloud_client_secret.is_empty() {
+        soundcloud::logout(&state); // a sign-in made through the relay can't refresh without it
+    }
+    state.update_settings(|s| {
+        s.soundcloud_relay_url.clear();
+        s.soundcloud_relay_key.clear();
+    })?;
+    let _ = app.emit("settings://changed", ());
+    Ok(())
+}
+/// Relay owners: creates a personal SoundCloud invite link for a friend.
+#[tauri::command]
+pub async fn sc_create_invite(state: State<'_, AppState>, name: String) -> R<Value> {
+    soundcloud::create_invite(&state, &name).await
 }
 #[tauri::command]
 pub fn sc_logout(state: State<'_, AppState>) {
