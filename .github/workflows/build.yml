@@ -3,23 +3,22 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ['v*']
   release:
-    types: [published] # a release made on GitHub (web or API) gets its installers attached
+    types: [published] # attaches the files already built for that commit; nothing is rebuilt
   pull_request:
   workflow_dispatch: {}
 
-# A tag push and its release can both fire; build each version once.
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
-  contents: write # attach installers and the portable zip to GitHub Releases on version tags
+  contents: read
 
 jobs:
   windows:
     name: Windows installers
+    if: github.event_name != 'release'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -70,9 +69,11 @@ jobs:
             src-tauri/target/release/bundle/msi/*.msi
             dist/*_portable.zip
           if-no-files-found: error
+          retention-days: 14
 
   macos:
     name: macOS app
+    if: github.event_name != 'release'
     # Apple Silicon runners are often at capacity; the Intel one builds the same universal app.
     runs-on: macos-15-intel
     steps:
@@ -112,9 +113,11 @@ jobs:
             src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
             src-tauri/target/universal-apple-darwin/release/bundle/macos/*.zip
           if-no-files-found: error
+          retention-days: 14
 
   linux:
     name: Linux packages
+    if: github.event_name != 'release'
     # The oldest supported runner: an AppImage only runs on systems at least as new as where it was built.
     runs-on: ubuntu-22.04
     steps:
@@ -154,19 +157,53 @@ jobs:
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/rpm/*.rpm
           if-no-files-found: error
+          retention-days: 14
 
-  # One job publishes everything, so parallel builds don't race to create the same release.
+  # Publishing a release on GitHub attaches the files from the build of that commit on main, so a
+  # release costs about a minute of Actions time instead of a full rebuild.
   publish:
-    name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, macos, linux]
+    name: Attach files to the release
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # upload release files
+      actions: read # read the earlier build's artifacts
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find the build of this commit
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="repos/${{ github.repository }}/actions/workflows/build.yml/runs"
+          id=$(gh api "$runs?head_sha=$GITHUB_SHA&event=push&status=success" -q '.workflow_runs[0].id // empty')
+          if [ -z "$id" ]; then
+            # No build of this exact commit (e.g. a docs-only commit pushed with [skip ci]): use the
+            # latest build on main, but only if nothing that goes into the app changed since.
+            read -r pid psha < <(gh api "$runs?branch=main&event=push&status=success&per_page=1" -q '.workflow_runs[0] | "\(.id) \(.head_sha)"')
+            if [ -n "$pid" ] && git diff --quiet "$psha" "$GITHUB_SHA" -- src-tauri ui relay packaging package.json; then
+              echo "No app changes since ${psha::7}; using its build."
+              id=$pid
+            fi
+          fi
+          if [ -z "$id" ]; then
+            echo "::error::No finished build of ${GITHUB_SHA::7} on main (or its files expired after 14 days). Push to main, wait for the Build run to pass, then re-run this job."
+            exit 1
+          fi
+          echo "Using build run $id"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@v4
         with:
           path: assets
+          run-id: ${{ steps.build.outputs.id }}
+          github-token: ${{ github.token }}
+
       - run: find assets -type f -exec ls -la {} +
+
       - uses: softprops/action-gh-release@v2
         with:
           name: Tempo ${{ github.ref_name }}
@@ -185,6 +222,7 @@ jobs:
 
   relay:
     name: Group-listening relay
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

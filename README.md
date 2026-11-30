@@ -18,7 +18,7 @@ Every push to `main` builds all three platforms on GitHub Actions. Open the repo
 | | `Tempo_x.y.z_amd64.deb` | Debian, Ubuntu, Mint, Pop!_OS: `sudo apt install ./Tempo_*.deb` |
 | | `Tempo-x.y.z-1.x86_64.rpm` | Fedora, openSUSE: `sudo dnf install ./Tempo-*.rpm` |
 
-To publish a proper release, push a version tag (`git tag v0.1.0 && git push --tags`) or publish a release on GitHub. Every file above is attached to the release automatically.
+To publish a release, use **Releases → Draft a new release** on GitHub with a tag like `v0.1.0`. A small job attaches every file above from the latest build of that commit, without rebuilding, and uses `RELEASE_NOTES.md` as the description. Build files are kept for 14 days, so publish within two weeks of the last push to `main` (or push again to rebuild).
 
 None of the builds are code-signed yet, so each system warns the first time:
 
