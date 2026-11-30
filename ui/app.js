@@ -1358,7 +1358,7 @@ async function setSoundcloudMode(mode) {
   await saveSettings({ soundcloudMode: mode });
   await refreshServices();
   renderSettings();
-  if (mode === 'web' && !state.sc.connected && (await confirmDialog('Sign in to SoundCloud?', 'A SoundCloud window opens. Sign in there (email and password works best); it closes by itself when you’re done.', { ok: 'Sign in' }))) {
+  if (mode === 'web' && !state.sc.connected && (await confirmDialog('Sign in to SoundCloud?', 'A SoundCloud window opens. Sign in there; it closes by itself when you’re done. If Google, Apple or Facebook sign-in refuses to work in that window, use “Paste a sign-in token” in Settings instead.', { ok: 'Sign in' }))) {
     try {
       await api.soundcloud.login();
       await refreshServices();
@@ -1401,7 +1401,7 @@ function scOfficialSettings(s) {
 
 function scWebSettings(s) {
   return `
-      <p>Sign in on SoundCloud's own page; Tempo keeps the login in Windows Credential Manager and renews it quietly when it expires. Streams are AAC (160 kbps when your account gets it). Copy-protected label releases are marked and only play on soundcloud.com.</p>
+      <p>Sign in on SoundCloud's own page (email and password is the most reliable; Google, Apple and Facebook sometimes refuse to sign in inside app windows; if so, use “Paste a sign-in token” below). Tempo keeps the login in Windows Credential Manager and renews it quietly when it expires. Streams are AAC (160 kbps when your account gets it). Copy-protected label releases are marked and only play on soundcloud.com.</p>
       <div class="status-line">${state.sc.connected
         ? `<span class="status-pill ok">Signed in as ${esc(state.sc.name || '')}</span><button class="btn" data-set="sc-logout">Sign out</button>`
         : `<button class="btn soundcloud" data-set="sc-login">Sign in with SoundCloud</button>${state.sc.error ? `<span class="status-pill">${esc(state.sc.error)}</span>` : ''}`}</div>

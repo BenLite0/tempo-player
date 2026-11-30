@@ -227,6 +227,9 @@ async fn cookie_window(app: &AppHandle, hidden: bool, refuse: Option<String>) ->
         .inner_size(480.0, 760.0)
         .visible(!hidden)
         .focused(!hidden)
+        // "Continue with Google / Apple / Facebook" opens a popup that reports back to this page,
+        // so let the platform open it as a real child window.
+        .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Allow)
         .build()
         .map_err(|e| format!("Couldn't open the sign-in window: {e}"))?;
     let cookie_url: tauri::Url = HOME.parse().map_err(|_| "bad url")?;
