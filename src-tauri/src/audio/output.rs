@@ -68,6 +68,8 @@ pub fn fill(out: &mut [f32], cons: &mut Consumer<f32>, sh: &Shared) {
     sh.played_frames.fetch_add((n / ch) as u64, Ordering::Relaxed);
 }
 
+/// Holds the output stream so it keeps playing; never read, only dropped.
+#[allow(dead_code)]
 pub(crate) enum Keep {
     Cpal(cpal::Stream),
     #[cfg(all(windows, feature = "exclusive"))]

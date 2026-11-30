@@ -3,7 +3,7 @@
 use super::{Source, SourceInfo};
 use std::io::ErrorKind;
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{Decoder as _, DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};

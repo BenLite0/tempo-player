@@ -64,6 +64,7 @@ pub struct Status {
     pub error: Option<String>,
 }
 
+#[allow(dead_code)] // `gen` is carried for debugging; loads are matched by track id
 enum Cmd {
     Load { gen: u64, track_id: String, source: Source, label: String, reply: mpsc::Sender<Result<(), String>> },
     Pause,
