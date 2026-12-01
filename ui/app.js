@@ -678,7 +678,7 @@ function renderSettings() {
       ${s.soundcloudMode === 'web' ? scWebSettings(s) : scOfficialSettings(s)}
       <div class="set-divider"></div>
       <div class="g-label">Volume normalization</div>
-      <p>SoundCloud uploads range from very quiet to very loud. Tempo measures each track the first time it plays and evens them out to the same loudness Spotify uses. Pick the level that matches Spotify's <b>Settings → Playback → Volume level</b>; Normal is Spotify's default.</p>
+      <p>SoundCloud uploads range from very quiet to very loud. Tempo measures each track the first time it plays and evens them out to sound as loud as Spotify. Pick the same level you use in Spotify's <b>Settings → Playback → Volume level</b>; Normal is Spotify's default.</p>
       <div class="seg" role="radiogroup" aria-label="SoundCloud volume normalization">${[['off', 'Off'], ['quiet', 'Quiet'], ['normal', 'Normal'], ['loud', 'Loud']]
         .map(([v, l]) => `<label><input type="radio" name="sc-norm" value="${v}" ${(s.soundcloudLoudness || 'normal') === v ? 'checked' : ''}/><span>${l}</span></label>`).join('')}</div>
       <div class="trim-row${s.soundcloudLoudness === 'off' ? ' disabled' : ''}">
@@ -686,7 +686,7 @@ function renderSettings() {
         <input type="range" id="sc-trim" min="-6" max="6" step="1" value="${+s.soundcloudLoudnessTrim || 0}" style="--p:${((+s.soundcloudLoudnessTrim || 0) + 6) / 12 * 100}%" ${s.soundcloudLoudness === 'off' ? 'disabled' : ''} aria-label="SoundCloud loudness fine-tune"/>
         <output id="sc-trim-val">${trimLabel(+s.soundcloudLoudnessTrim || 0)}</output>
       </div>
-      <p class="g-note">Still quieter or louder than Spotify? Nudge it here. Also check that Spotify's own <b>Normalize volume</b> is on; with it off, Spotify plays songs as loud as they were mastered.</p>
+      <p class="g-note">Still quieter or louder than Spotify to your ears? Nudge it here.</p>
     </div>
 
     <div class="card">
