@@ -1398,6 +1398,19 @@ likeBtn.addEventListener('click', guard(async () => {
 }));
 player.addEventListener('track', () => refreshLike());
 
+// ---------------------------------------------------------------- add the playing song to a mix
+const npMixBtn = $('#np-mix');
+npMixBtn.addEventListener('click', guard(async () => {
+  const t = player.current;
+  if (!t) return;
+  const id = await pickMix(npMixBtn);
+  if (!id) return;
+  const n = await api.mixes.add(id, [t]);
+  const m = state.mixes.find((x) => x.id === id);
+  toast(n ? `Added “${t.title}” to ${m?.name || 'the mix'}` : `Already in ${m?.name || 'that mix'}`, { ms: 2000 });
+}));
+player.addEventListener('track', () => (npMixBtn.hidden = !player.current));
+
 /** Mix tracks are snapshots; local ones are refreshed from the library (paths may have moved). */
 function restoreMixTrack(t) {
   if (t.source !== 'local') return t;

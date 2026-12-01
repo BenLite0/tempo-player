@@ -71,7 +71,7 @@ It skips songs you've recently played and is off while you're listening along to
 
 ## Liking songs
 
-The ♡ next to the song in the player bar saves the playing song to your account: **Liked Songs** for Spotify, your **likes** for SoundCloud. It fills in when the song is already liked; click again to remove it.
+The **Add to mix** button next to the song in the player bar puts the playing song (from any source, your own files included) into a mix or a new one. The ♡ beside it saves the playing song to your account: **Liked Songs** for Spotify, your **likes** for SoundCloud. It fills in when the song is already liked; click again to remove it.
 
 - **Spotify:** if you connected Spotify before this version, reconnect once (Settings → Spotify → Disconnect, then Connect) so Tempo is allowed to save to your library. Tempo uses Spotify's current library endpoints (`/me/library`).
 - **SoundCloud:** needs you signed in to your own SoundCloud account (official sign-in or website mode). With only a friend's invite and no sign-in, there's no account to save to.

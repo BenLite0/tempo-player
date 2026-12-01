@@ -207,7 +207,9 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .np-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np-artist { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np-badges { display: flex; gap: 6px; margin-top: 4px; min-height: 20px; }
-.np-like { flex: none; }
+.np-like, .np-mix { flex: none; }
+.np-mix { margin-left: auto; }
+.np-mix svg { width: 20px; height: 20px; }
 .np-like svg { width: 20px; height: 20px; }
 .np-like svg path { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; }
 .np-like.liked { color: var(--accent); }
