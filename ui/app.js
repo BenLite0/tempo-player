@@ -211,6 +211,8 @@ const VIEWS = {
   'sp-artist': (v) => {
     let data = null;
     const def = {
+      // Albums and playlists sit below the songs, so the list grows only when asked (no endless scroll).
+      manualMore: true,
       kicker: 'Spotify artist', title: v.name || 'Artist', tint: 'spotify', round: true, refreshHeader: true, filter: false,
       sub: 'Popular songs',
       load: async () => {
@@ -252,6 +254,8 @@ const VIEWS = {
     let data = null;
     const popular = v.tab === 'popular';
     const def = {
+      // Albums and playlists sit below the songs, so the list grows only when asked (no endless scroll).
+      manualMore: true,
       kicker: 'SoundCloud artist', title: v.name || 'Artist', tint: 'soundcloud', round: true, refreshHeader: true,
       load: async (cursor) => {
         if (!cursor) {
@@ -279,6 +283,8 @@ const VIEWS = {
   'local-artist': (v) => {
     const mine = () => state.local.filter((t) => splitArtists(t.artist).some((a) => a.toLowerCase() === v.name.toLowerCase()));
     return {
+      // Albums and playlists sit below the songs, so the list grows only when asked (no endless scroll).
+      manualMore: true,
       kicker: 'Artist in your music', title: v.name, icon: I.disc, tint: 'local',
       sub: `${mine().length} songs`,
       static: mine,
@@ -367,6 +373,7 @@ async function renderList(def) {
   $('#view-header').innerHTML = header(def);
   state.loader = def.load || null;
   state.next = null;
+  state.manualMore = !!def.manualMore;
   if (def.static) {
     state.tracks = def.static();
     drawTracks(def.empty);
@@ -458,7 +465,10 @@ function drawTracks(emptyHtml = '') {
       <div class="thead"><div style="text-align:right">#</div><div>Title</div><div>${state.view.type === 'history' ? 'Played' : 'Album'}</div><div>Quality</div><div style="text-align:right">Time</div><div></div></div>
       ${list.map(rowHtml).join('')}
     </div>
-    ${state.next != null && !state.filter ? `<div class="load-more" id="load-more">${moreFailed === state.viewToken ? '<button class="btn" data-more-retry>Couldn’t load more. Try again</button>' : '<div class="spinner"></div>'}</div>` : ''}`;
+    ${state.next != null && !state.filter ? `<div class="load-more" id="load-more">${
+      moreFailed === state.viewToken ? '<button class="btn" data-more-retry>Couldn’t load more. Try again</button>'
+      : state.manualMore ? `<button class="btn" data-more-retry>${loadingMore ? 'Loading…' : 'Load more'}</button>`
+      : '<div class="spinner"></div>'}</div>` : ''}`;
   watchLoadMore();
 }
 
@@ -473,7 +483,7 @@ const moreObserver = new IntersectionObserver((entries) => {
 function watchLoadMore() {
   moreObserver.disconnect();
   const el = $('#load-more');
-  if (el && moreFailed !== state.viewToken) moreObserver.observe(el);
+  if (el && moreFailed !== state.viewToken && !state.manualMore) moreObserver.observe(el);
 }
 
 async function loadMore() {
@@ -501,8 +511,11 @@ async function loadMore() {
 }
 
 $('#view-body').addEventListener('click', guard(async (e) => {
-  if (e.target.closest('[data-more-retry]')) {
+  const more = e.target.closest('[data-more-retry]');
+  if (more) {
     moreFailed = null;
+    more.disabled = true;
+    more.textContent = 'Loading…';
     return loadMore();
   }
   const chip = e.target.closest('[data-chip]');
