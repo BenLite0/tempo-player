@@ -15,7 +15,7 @@ const API: &str = "https://api.spotify.com/v1";
 const ACCOUNTS: &str = "https://accounts.spotify.com";
 pub const CALLBACK: &str = "/spotify/callback";
 // `streaming` + `user-read-email` are what the Web Playback SDK needs ("Play Spotify inside Tempo").
-const SCOPES: &str = "user-library-read playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-read-currently-playing user-read-private user-read-email streaming";
+const SCOPES: &str = "user-library-read playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-read-currently-playing user-read-private user-read-email streaming user-library-modify";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +64,8 @@ pub struct Status {
     pub error: Option<String>,
     /// The sign-in includes the `streaming` scope, so Spotify can play inside Tempo.
     pub can_stream: bool,
+    /// The sign-in allows saving to Liked Songs (tokens from before Tempo asked for it don't).
+    pub can_like: bool,
 }
 
 fn client_id(st: &AppState) -> Result<String, String> {
@@ -420,18 +422,50 @@ pub async fn album(st: &AppState, id: &str, cursor: Option<Value>) -> Result<Val
 
 pub async fn status(st: &AppState) -> Status {
     let Some(tok) = st.tokens.get("spotify") else {
-        return Status { connected: false, name: None, error: None, can_stream: false };
+        return Status { connected: false, name: None, error: None, can_stream: false, can_like: false };
     };
-    let can_stream = tok.scope.as_deref().is_some_and(|s| s.split(' ').any(|x| x == "streaming"));
+    let can_stream = has_scope(&tok, "streaming");
+    let can_like = has_scope(&tok, "user-library-modify");
     match api(st, reqwest::Method::GET, "/me", &[], None).await {
         Ok(me) => Status {
             connected: true,
             name: me["display_name"].as_str().or(me["id"].as_str()).map(String::from),
             error: None,
             can_stream,
+            can_like,
         },
-        Err(e) => Status { connected: false, name: None, error: Some(explain(&e)), can_stream: false },
+        Err(e) => Status { connected: false, name: None, error: Some(explain(&e)), can_stream: false, can_like: false },
     }
+}
+
+fn has_scope(tok: &crate::settings::Token, scope: &str) -> bool {
+    tok.scope.as_deref().is_some_and(|s| s.split(' ').any(|x| x == scope))
+}
+
+/// A bare Spotify track id (the part after `spotify:track:`).
+fn track_uri(id: &str) -> Result<String, String> {
+    let id = id.strip_prefix("sp:").unwrap_or(id);
+    if id.is_empty() || id.len() > 40 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("Not a Spotify track".into());
+    }
+    Ok(format!("spotify:track:{id}"))
+}
+
+/// Whether a track is in Liked Songs.
+pub async fn is_liked(st: &AppState, id: &str) -> Result<bool, String> {
+    let uri = track_uri(id)?;
+    let v = api(st, reqwest::Method::GET, "/me/library/contains", &[("uris", uri)], None).await?;
+    Ok(v.as_array().and_then(|a| a.first()).and_then(Value::as_bool).unwrap_or(false))
+}
+
+/// Adds a track to (or removes it from) Liked Songs.
+pub async fn set_liked(st: &AppState, id: &str, liked: bool) -> Result<(), String> {
+    let uri = track_uri(id)?;
+    if !st.tokens.get("spotify").is_some_and(|t| has_scope(&t, "user-library-modify")) {
+        return Err("Reconnect Spotify once (Settings → Spotify → Disconnect, then Connect) so Tempo may save to your Liked Songs.".into());
+    }
+    let method = if liked { reqwest::Method::PUT } else { reqwest::Method::DELETE };
+    api(st, method, "/me/library", &[("uris", uri)], None).await.map(|_| ())
 }
 
 /// Turns Spotify's terse errors into something actionable.

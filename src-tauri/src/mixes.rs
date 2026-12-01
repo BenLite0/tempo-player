@@ -42,7 +42,7 @@ fn track_id(t: &Value) -> Option<&str> {
     t.get("id").and_then(Value::as_str)
 }
 
-fn valid(t: &Value) -> bool {
+pub(crate) fn valid(t: &Value) -> bool {
     t.is_object()
         && track_id(t).is_some_and(|s| !s.is_empty())
         && t.get("source").and_then(Value::as_str).is_some_and(|s| SOURCES.contains(&s))

@@ -334,6 +334,66 @@ async fn get(st: &AppState, url_or_path: &str, query: &[(&str, String)]) -> Resu
     Err("SoundCloud: unauthorized".into())
 }
 
+/// A signed-in write (like / unlike) against the official API.
+async fn write(st: &AppState, method: reqwest::Method, path: &str) -> Result<(), String> {
+    for attempt in 0..2 {
+        let res = st
+            .http
+            .request(method.clone(), format!("{API}{path}"))
+            .header("Authorization", format!("OAuth {}", access_token(st).await?))
+            .header("accept", "application/json; charset=utf-8")
+            .header("Content-Length", "0")
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let code = res.status().as_u16();
+        if code == 401 && attempt == 0 {
+            expire(st);
+            continue;
+        }
+        // Liking something already liked (or unliking something that isn't) is fine.
+        if res.status().is_success() || (code == 404 && method == reqwest::Method::DELETE) {
+            return Ok(());
+        }
+        let v: Value = res.json().await.unwrap_or(Value::Null);
+        return Err(format!(
+            "SoundCloud: {}",
+            v["error"].as_str().or(v["message"].as_str()).map(String::from).unwrap_or(code.to_string())
+        ));
+    }
+    Err("SoundCloud: unauthorized".into())
+}
+
+/// Whether a track is in your SoundCloud likes; None when that can't be told (not signed in).
+pub async fn is_liked(st: &AppState, urn: &str) -> Result<Option<bool>, String> {
+    check_urn(urn)?;
+    if crate::scweb::active(st) {
+        return crate::scweb::is_liked(st, urn).await;
+    }
+    if st.tokens.get("soundcloud").is_none() {
+        return Ok(None);
+    }
+    // Track objects fetched with your sign-in say whether you've liked them.
+    let v = get(st, &format!("/tracks/{urn}"), &[]).await?;
+    Ok(v["user_favorite"].as_bool())
+}
+
+/// Likes (or unlikes) a track on SoundCloud.
+pub async fn set_liked(st: &AppState, urn: &str, liked: bool) -> Result<(), String> {
+    if !urn.starts_with("soundcloud:tracks:") {
+        return Err("Not a SoundCloud track".into());
+    }
+    check_urn(urn)?;
+    if crate::scweb::active(st) {
+        return crate::scweb::set_liked(st, urn, liked).await;
+    }
+    if st.tokens.get("soundcloud").is_none() {
+        return Err("Sign in to your SoundCloud account (Settings → SoundCloud) to like songs.".into());
+    }
+    let method = if liked { reqwest::Method::POST } else { reqwest::Method::DELETE };
+    write(st, method, &format!("/likes/tracks/{urn}")).await
+}
+
 fn urn_of(t: &Value) -> String {
     t["urn"].as_str().map(String::from).unwrap_or_else(|| format!("soundcloud:tracks:{}", t["id"]))
 }

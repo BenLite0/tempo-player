@@ -32,6 +32,9 @@ static ME: Mutex<Option<u64>> = Mutex::new(None);
 /// A 403 can mean a changed website key or just a blocked track; only re-check the key this often
 /// on 403s (each check downloads soundcloud.com's script files).
 static LAST_403_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
+/// Your liked track ids, fetched once and kept up to date as you like and unlike in Tempo.
+static LIKED: Mutex<Option<(Instant, std::collections::HashSet<u64>)>> = Mutex::new(None);
+const LIKED_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 const RECHECK_403: Duration = Duration::from_secs(10 * 60);
 static RENEW: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
@@ -60,6 +63,7 @@ fn save_token(st: &AppState, value: &str) {
         }),
     );
     *ME.lock().unwrap() = None;
+    *LIKED.lock().unwrap() = None;
 }
 
 // ---------------------------------------------------------------- client id
@@ -146,10 +150,10 @@ enum Fail {
     Other(String),
 }
 
-async fn fetch(st: &AppState, url: &str, oauth: Option<&str>) -> Result<Value, Fail> {
+async fn fetch(st: &AppState, method: &reqwest::Method, url: &str, oauth: Option<&str>) -> Result<Value, Fail> {
     let mut req = st
         .http
-        .get(url)
+        .request(method.clone(), url)
         .header("User-Agent", UA)
         .header("Accept", "application/json, text/javascript, */*; q=0.1")
         .header("Origin", "https://soundcloud.com")
@@ -157,23 +161,34 @@ async fn fetch(st: &AppState, url: &str, oauth: Option<&str>) -> Result<Value, F
     if let Some(t) = oauth {
         req = req.header("Authorization", format!("OAuth {t}"));
     }
+    if method != reqwest::Method::GET {
+        req = req.header("Content-Length", "0");
+    }
     let res = req.send().await.map_err(|e| Fail::Other(format!("Couldn't reach SoundCloud: {e}")))?;
     let code = res.status().as_u16();
     if !(200..300).contains(&code) {
         return Err(Fail::Status(code));
+    }
+    if method != reqwest::Method::GET {
+        // Likes answer with an empty body or a small object; either way it worked.
+        return Ok(res.json().await.unwrap_or(Value::Null));
     }
     res.json().await.map_err(|e| Fail::Other(e.to_string()))
 }
 
 /// GET against the website API, handling a changed client id and an expired login.
 async fn get(st: &AppState, path_or_url: &str) -> Result<Value, String> {
+    send(st, reqwest::Method::GET, path_or_url).await
+}
+
+async fn send(st: &AppState, method: reqwest::Method, path_or_url: &str) -> Result<Value, String> {
     let mut id = client_id(st).await?;
     let mut renewed = false;
     let mut rediscovered = false;
     loop {
         let url = with_client_id(path_or_url, &id)?;
         let tok = token(st);
-        match fetch(st, &url, tok.as_deref()).await {
+        match fetch(st, &method, &url, tok.as_deref()).await {
             Ok(v) => return Ok(v),
             Err(Fail::Other(e)) => return Err(e),
             Err(Fail::Status(code @ (401 | 403))) => {
@@ -306,6 +321,7 @@ pub async fn use_token(st: &AppState, value: &str) -> Result<Value, String> {
 pub async fn logout(app: &AppHandle, st: &AppState) {
     st.tokens.set(TOKEN_KEY, None);
     *ME.lock().unwrap() = None;
+    *LIKED.lock().unwrap() = None;
     // Forget the sign-in window's SoundCloud session too, so the next sign-in starts fresh.
     // (Tempo's own pages keep nothing in browser storage that matters.)
     if let Some(w) = app.get_webview_window("main") {
@@ -507,6 +523,53 @@ pub async fn artist_tracks(st: &AppState, urn: &str, cursor: Option<Value>) -> R
 
 fn numeric_id(urn: &str) -> Result<u64, String> {
     urn.rsplit(':').next().and_then(|s| s.parse().ok()).ok_or_else(|| "Unknown SoundCloud track".to_string())
+}
+
+// ---------------------------------------------------------------- likes
+
+/// Whether a track is in your likes; None if that can't be told right now.
+pub async fn is_liked(st: &AppState, urn: &str) -> Result<Option<bool>, String> {
+    if token(st).is_none() {
+        return Ok(None);
+    }
+    let id = numeric_id(urn)?;
+    {
+        let cache = LIKED.lock().unwrap();
+        if let Some((at, ids)) = cache.as_ref() {
+            if at.elapsed() < LIKED_TTL {
+                return Ok(Some(ids.contains(&id)));
+            }
+        }
+    }
+    // The website loads the ids of everything you've liked in one request.
+    let Ok(v) = get(st, "/me/track_likes/ids?limit=5000&linked_partitioning=1").await else { return Ok(None) };
+    let Some(list) = v["collection"].as_array() else { return Ok(None) };
+    let ids: std::collections::HashSet<u64> = list.iter().filter_map(Value::as_u64).collect();
+    let liked = ids.contains(&id);
+    *LIKED.lock().unwrap() = Some((Instant::now(), ids));
+    Ok(Some(liked))
+}
+
+pub async fn set_liked(st: &AppState, urn: &str, liked: bool) -> Result<(), String> {
+    if token(st).is_none() {
+        return Err("Sign in to SoundCloud (Settings → SoundCloud) to like songs.".into());
+    }
+    let id = numeric_id(urn)?;
+    let me = me_id(st).await?;
+    let method = if liked { reqwest::Method::PUT } else { reqwest::Method::DELETE };
+    match send(st, method, &format!("/users/{me}/track_likes/{id}")).await {
+        Ok(_) => {}
+        Err(e) if !liked && e.starts_with("Not found") => {} // already not liked
+        Err(e) => return Err(e),
+    }
+    if let Some((_, ids)) = LIKED.lock().unwrap().as_mut() {
+        if liked {
+            ids.insert(id);
+        } else {
+            ids.remove(&id);
+        }
+    }
+    Ok(())
 }
 
 /// Picks the best plain (non-DRM, full-length) stream and resolves it to a playable URL.

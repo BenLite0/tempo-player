@@ -27,6 +27,7 @@ const I = {
   disc: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Zm0 1.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15Zm0 5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z"/></svg>',
   heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-9.3-9.2C1.5 7.6 3.6 4.5 6.8 4.5c2 0 3.4 1.1 4.2 2.4.8-1.3 2.2-2.4 4.2-2.4 3.2 0 5.3 3.1 4.1 6.3C19.5 15.4 12 20 12 20Z"/></svg>',
   list: '<svg viewBox="0 0 24 24"><path d="M4 6h16v1.5H4V6Zm0 5h16v1.5H4V11Zm0 5h10v1.5H4V16Z"/></svg>',
+  clock: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Zm0 1.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15Zm-.75 2.5h1.5v4.7l3.4 2-.75 1.3-4.15-2.45V7Z"/></svg>',
   wave: '<svg viewBox="0 0 24 24"><path d="M3 11h2v2H3v-2Zm4-3h2v8H7V8Zm4-4h2v16h-2V4Zm4 4h2v8h-2V8Zm4 3h2v2h-2v-2Z"/></svg>',
   upload: '<svg viewBox="0 0 24 24"><path d="M12 3l5 5h-3.5v6h-3V8H7l5-5Zm-7 13h2v3h10v-3h2v5H5v-5Z"/></svg>',
   search: '<svg viewBox="0 0 24 24"><path d="M10.5 4a6.5 6.5 0 1 0 4.03 11.6l4.43 4.43 1.06-1.06-4.43-4.43A6.5 6.5 0 0 0 10.5 4Zm0 1.5a5 5 0 1 1 0 10 5 5 0 0 1 0-10Z"/></svg>',
@@ -133,6 +134,7 @@ function renderNav() {
     : [`<button class="nav-item connect" data-action="sc-connect">${sc.invite ? 'Sign in to see your likes' : 'Connect SoundCloud'}</button>`];
   const who = (x) => (x.connected ? `<span class="who">${esc(x.name || '')}</span>` : '');
   $('#nav').innerHTML =
+    `<div class="nav-section nav-top">${navItem({ view: { type: 'history' }, icon: I.clock, label: 'History' })}</div>` +
     section('mixes', 'Mixes', 'var(--accent)', `<button class="nav-add" data-action="mix-new" title="New mix">+</button>`, mixItems) +
     section('local', 'Your music', 'var(--local)', '', localItems) +
     section('spotify', 'Spotify', 'var(--spotify)', who(sp), spItems) +
@@ -170,6 +172,7 @@ document.addEventListener('click', (e) => {
     if (a === 'mix-add-all') return addViewToMix(act);
     if (a === 'mix-rename') return renameMix();
     if (a === 'mix-delete') return deleteMix();
+    if (a === 'history-clear') return clearHistory();
   }
 });
 
@@ -302,6 +305,13 @@ const VIEWS = {
       static: mine
     };
   },
+  history: () => ({
+    kicker: 'Tempo', title: 'History', icon: I.clock, tint: '',
+    sub: 'Songs you listened to for at least 30 seconds, newest first',
+    actions: `<button class="btn danger" data-action="history-clear">${I.trash}Clear</button>`,
+    load: async () => ({ tracks: await loadHistory(), next: null }),
+    empty: `<div class="empty">${I.clock}<h3>Nothing here yet</h3><p>Songs you listen to for 30 seconds or more show up here, from Spotify, SoundCloud and your own files.</p></div>`
+  }),
   mix: (v) => {
     const m = state.mixes.find((x) => x.id === v.id);
     const parts = m ? [m.spotify && `${m.spotify} Spotify`, m.soundcloud && `${m.soundcloud} SoundCloud`, m.local && `${m.local} yours`].filter(Boolean) : [];
@@ -406,6 +416,7 @@ function rowActions(t) {
   a += state.view.type === 'mix'
     ? `<button class="icon-btn" data-row="unmix" title="Remove from this mix">${I.minus}</button>`
     : `<button class="icon-btn" data-row="mix" title="Add to mix">${I.mixAdd}</button>`;
+  if (t._playedAt) a += `<button class="icon-btn" data-row="unhistory" title="Remove from history">${I.minus}</button>`;
   if (t.source === 'local') a += `<button class="icon-btn" data-row="reveal" title="Show in folder">${I.folder}</button>`;
   else if (t.source === 'soundcloud' && t.original) a += `<button class="icon-btn" data-row="save" title="Save original to library">${I.download}</button>`;
   else if (t.link) a += `<button class="icon-btn" data-row="link" title="Open in browser">${I.link}</button>`;
@@ -422,7 +433,7 @@ function rowHtml(t, i) {
     <div class="r-num"><span class="n">${i + 1}</span><button class="icon-btn play-mini" data-row="play">${I.play}</button></div>
     <div class="r-main"><div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
       <div class="r-text"><div class="r-title">${esc(t.title)}</div><div class="r-artist">${artistLinks(t)}</div></div></div>
-    <div class="r-album">${albumLink(t)}</div>
+    <div class="r-album">${t._playedAt ? `<span class="r-when" title="${esc(new Date(t._playedAt).toLocaleString())}">${esc(timeAgo(t._playedAt))}</span>` : albumLink(t)}</div>
     <div class="r-q"><span class="badge src ${t.source}" title="${t.source}"></span>${qualityBadges(t)}</div>
     <div class="r-dur">${fmt((t.durationMs || 0) / 1000)}</div>
     <div class="r-actions">${rowActions(t)}</div>
@@ -436,7 +447,7 @@ function drawTracks(emptyHtml = '') {
     return;
   }
   $('#view-body').innerHTML = `<div class="tracks">
-      <div class="thead"><div style="text-align:right">#</div><div>Title</div><div>Album</div><div>Quality</div><div style="text-align:right">Time</div><div></div></div>
+      <div class="thead"><div style="text-align:right">#</div><div>Title</div><div>${state.view.type === 'history' ? 'Played' : 'Album'}</div><div>Quality</div><div style="text-align:right">Time</div><div></div></div>
       ${list.map(rowHtml).join('')}
     </div>
     ${state.next != null && !state.filter ? '<div class="load-more"><button class="btn" id="load-more">Load more</button></div>' : ''}`;
@@ -490,6 +501,11 @@ $('#view-body').addEventListener('click', guard(async (e) => {
     await refreshMixes();
     $('#view-header').innerHTML = header(VIEWS.mix(state.view));
     return drawTracks(VIEWS.mix(state.view).empty);
+  }
+  if (act === 'unhistory') {
+    await api.history.remove(t._playedAt);
+    state.tracks = state.tracks.filter((x) => x._playedAt !== t._playedAt);
+    return drawTracks(VIEWS.history().empty);
   }
   if (act === 'reveal') return api.reveal(t.path);
   if (act === 'link') return api.openUrl(t.link);
@@ -1273,6 +1289,114 @@ async function refreshMixes() {
   renderNav();
 }
 listen('mixes://changed', () => refreshMixes().catch(() => {}));
+
+// ---------------------------------------------------------------- listening history
+// A song counts once it has played for 30 seconds (or half of it, for very short songs), the way
+// Spotify counts a play. Each play is counted once, however much it's paused or seeked.
+const HISTORY_SECS = 30;
+// A play is identified by the player's load token plus the track (a Spotify playlist playing as a
+// whole changes track without a new load).
+let historyPlay = { key: '', logged: true };
+const playKey = () => `${player._token}|${player.current?.id || ''}`;
+player.addEventListener('track', () => {
+  if (playKey() !== historyPlay.key) historyPlay = { key: playKey(), logged: false };
+});
+player.addEventListener('time', (e) => {
+  if (historyPlay.logged || !player.playing || player.loading) return;
+  if (historyPlay.key !== playKey()) {
+    historyPlay = { key: playKey(), logged: false }; // track changed without a 'track' event
+    return;
+  }
+  const t = player.current;
+  const dur = e.detail.dur || (t?.durationMs || 0) / 1000;
+  if (!t || e.detail.pos < Math.min(HISTORY_SECS, dur > 0 ? dur / 2 : HISTORY_SECS)) return;
+  historyPlay.logged = true;
+  api.history.add(t).catch(() => {});
+});
+
+async function loadHistory() {
+  const list = await api.history.list();
+  return list.map((e) => ({ ...restoreMixTrack(e.track), _playedAt: e.playedAt }));
+}
+
+listen('history://changed', async () => {
+  if (state.view.type !== 'history' || state.filter) return;
+  const token = state.viewToken;
+  const tracks = await loadHistory().catch(() => null);
+  if (!tracks || token !== state.viewToken) return;
+  state.tracks = tracks;
+  drawTracks(VIEWS.history().empty);
+});
+
+const clearHistory = guard(async () => {
+  if (!(await confirmDialog('Clear your listening history?', 'Every song in History is removed. Your libraries and mixes stay as they are.', { ok: 'Clear', danger: true }))) return;
+  await api.history.clear();
+  state.tracks = [];
+  drawTracks(VIEWS.history().empty);
+});
+
+function timeAgo(ms) {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return 'Just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  const d = new Date(ms);
+  const days = Math.floor(s / 86400);
+  if (days === 1) return `Yesterday, ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+  if (days < 7) return d.toLocaleDateString([], { weekday: 'long' });
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+}
+
+// ---------------------------------------------------------------- like the playing song
+// Spotify songs go to Liked Songs, SoundCloud songs to your SoundCloud likes.
+const likeBtn = $('#np-like');
+const likeState = new Map(); // "source:id" -> true | false
+const likeKey = (t) => (t?.source === 'spotify' ? t.id : t?.source === 'soundcloud' ? t.urn : null);
+
+function renderLike() {
+  const t = player.current;
+  const id = likeKey(t);
+  likeBtn.hidden = !id;
+  if (!id) return;
+  const on = likeState.get(`${t.source}:${id}`) === true;
+  likeBtn.classList.toggle('liked', on);
+  const where = t.source === 'spotify' ? 'Liked Songs' : 'your SoundCloud likes';
+  likeBtn.title = on ? `Remove from ${where}` : `Save to ${where}`;
+  likeBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+
+async function refreshLike() {
+  const t = player.current;
+  const id = likeKey(t);
+  renderLike();
+  if (!id || likeState.has(`${t.source}:${id}`)) return;
+  if (t.source === 'spotify' && !state.sp.connected) return;
+  const v = await api.likes.status(t.source, id).catch(() => null);
+  if (typeof v === 'boolean') likeState.set(`${t.source}:${id}`, v);
+  if (player.current === t) renderLike();
+}
+
+likeBtn.addEventListener('click', guard(async () => {
+  const t = player.current;
+  const id = likeKey(t);
+  if (!id || likeBtn.disabled) return;
+  const key = `${t.source}:${id}`;
+  const want = likeState.get(key) !== true;
+  likeState.set(key, want);
+  renderLike();
+  likeBtn.disabled = true;
+  try {
+    await api.likes.set(t.source, id, want);
+    toast(want ? `Saved to ${t.source === 'spotify' ? 'Liked Songs' : 'your SoundCloud likes'}` : 'Removed', { ms: 1800 });
+  } catch (e) {
+    likeState.set(key, !want);
+    renderLike();
+    throw e;
+  } finally {
+    likeBtn.disabled = false;
+  }
+}));
+player.addEventListener('track', () => refreshLike());
 
 /** Mix tracks are snapshots; local ones are refreshed from the library (paths may have moved). */
 function restoreMixTrack(t) {

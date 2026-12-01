@@ -1,5 +1,6 @@
 use crate::audio::Engine;
 use crate::group::GroupState;
+use crate::history::History;
 use crate::library::Library;
 use crate::mixes::Mixes;
 use crate::settings::{Settings, TokenStore};
@@ -15,6 +16,7 @@ pub struct AppState {
     pub tokens: TokenStore,
     pub library: Library,
     pub mixes: Mixes,
+    pub history: History,
     pub group: GroupState,
     pub engine: Engine,
     pub cache_dir: PathBuf,
@@ -32,6 +34,7 @@ impl AppState {
         tokens: TokenStore,
         library: Library,
         mixes: Mixes,
+        history: History,
         engine: Engine,
         cache_dir: PathBuf,
     ) -> Self {
@@ -43,6 +46,7 @@ impl AppState {
             tokens,
             library,
             mixes,
+            history,
             group: GroupState::default(),
             engine,
             cache_dir,

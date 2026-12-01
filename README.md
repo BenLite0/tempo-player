@@ -69,6 +69,18 @@ With **∞** on (player bar, on by default), Tempo adds up to 20 similar songs w
 
 It skips songs you've recently played and is off while you're listening along to someone else (the host's queue decides).
 
+## Liking songs
+
+The ♡ next to the song in the player bar saves the playing song to your account: **Liked Songs** for Spotify, your **likes** for SoundCloud. It fills in when the song is already liked; click again to remove it.
+
+- **Spotify:** if you connected Spotify before this version, reconnect once (Settings → Spotify → Disconnect, then Connect) so Tempo is allowed to save to your library. Tempo uses Spotify's current library endpoints (`/me/library`).
+- **SoundCloud:** needs you signed in to your own SoundCloud account (official sign-in or website mode). With only a friend's invite and no sign-in, there's no account to save to.
+- Your own files have no heart; they're already yours.
+
+## History
+
+**History** (top of the sidebar) lists every song you listened to for at least 30 seconds (or half of a very short song), from Spotify, SoundCloud and your own files, newest first, with when you played it. It counts what you hear in Listen together sessions too. Play from it like any list, add it to a mix, remove single entries, or **Clear** it. The last 1,000 plays are kept in `history.json` in Tempo's data folder (`TempoData\data` in the portable version).
+
 ## Quality: what "best available" means for each source
 
 | Source | Best quality available | How Tempo plays it |
@@ -195,7 +207,7 @@ npm run dev      # run in development
 npm run build    # packages for this OS → src-tauri/target/release/bundle/
 ```
 
-Tests: `cd src-tauri && cargo test` (audio PCM encoding, HLS parsing, mixes, portable paths and encrypted logins, loudness measurement) and `cd relay && cargo test` (session routing).
+Tests: `cd src-tauri && cargo test` (audio PCM encoding, HLS parsing, mixes, portable paths and encrypted logins, loudness measurement, history) and `cd relay && cargo test` (session routing).
 
 ## Project layout
 
@@ -210,6 +222,7 @@ src-tauri/src/
   spotify.rs            Web API + Spotify Connect control (2026 Development Mode endpoints)
   soundcloud.rs, hls.rs SoundCloud API, original files, HLS streams
   mixes.rs              Cross-service playlists
+  history.rs            Listening history
   group.rs              tempo:// invite links, in-app relay
   library.rs            Local library: scanning, tags, cover art
   portable.rs           Portable mode: TempoData folder, moved-folder fix-up, DPAPI-encrypted logins

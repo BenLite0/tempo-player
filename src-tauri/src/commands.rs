@@ -587,6 +587,51 @@ pub fn mix_move(state: State<'_, AppState>, id: String, from: usize, to: usize) 
     state.mixes.move_track(&id, from, to)
 }
 
+// ---------------- Listening history ----------------
+
+#[tauri::command]
+pub fn history_list(state: State<'_, AppState>) -> Vec<crate::history::Entry> {
+    state.history.list()
+}
+#[tauri::command]
+pub fn history_add(app: AppHandle, state: State<'_, AppState>, track: Value) -> R<()> {
+    state.history.add(track)?;
+    let _ = app.emit("history://changed", ());
+    Ok(())
+}
+#[tauri::command]
+pub fn history_remove(app: AppHandle, state: State<'_, AppState>, played_at: u64) -> R<()> {
+    state.history.remove(played_at)?;
+    let _ = app.emit("history://changed", ());
+    Ok(())
+}
+#[tauri::command]
+pub fn history_clear(app: AppHandle, state: State<'_, AppState>) -> R<()> {
+    state.history.clear()?;
+    let _ = app.emit("history://changed", ());
+    Ok(())
+}
+
+// ---------------- Likes (Spotify Liked Songs, SoundCloud likes) ----------------
+
+/// Whether a track is liked: true/false, or null when it can't be told (e.g. not signed in).
+#[tauri::command]
+pub async fn like_status(state: State<'_, AppState>, source: String, id: String) -> R<Option<bool>> {
+    match source.as_str() {
+        "spotify" => spotify::is_liked(&state, &id).await.map(Some),
+        "soundcloud" => soundcloud::is_liked(&state, &id).await,
+        _ => Ok(None),
+    }
+}
+#[tauri::command]
+pub async fn like_set(state: State<'_, AppState>, source: String, id: String, liked: bool) -> R<()> {
+    match source.as_str() {
+        "spotify" => spotify::set_liked(&state, &id, liked).await,
+        "soundcloud" => soundcloud::set_liked(&state, &id, liked).await,
+        _ => Err("Only Spotify and SoundCloud songs can be liked".into()),
+    }
+}
+
 // ---------------- Group listening ----------------
 
 #[tauri::command]

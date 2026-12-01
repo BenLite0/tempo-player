@@ -83,6 +83,18 @@ export const api = {
     artistTracks: (urn, cursor) => invoke('sc_artist_tracks', { urn, cursor })
   },
 
+  history: {
+    list: () => invoke('history_list'),
+    add: (track) => invoke('history_add', { track }),
+    remove: (playedAt) => invoke('history_remove', { playedAt }),
+    clear: () => invoke('history_clear')
+  },
+
+  likes: {
+    status: (source, id) => invoke('like_status', { source, id }),
+    set: (source, id, liked) => invoke('like_set', { source, id, liked })
+  },
+
   mixes: {
     list: () => invoke('mix_list'),
     get: (id) => invoke('mix_get', { id }),

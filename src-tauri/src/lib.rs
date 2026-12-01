@@ -1,6 +1,7 @@
 mod audio;
 mod commands;
 mod group;
+mod history;
 mod hls;
 mod library;
 mod mixes;
@@ -133,6 +134,7 @@ pub fn run() {
                 },
                 library::Library::open(&data_dir),
                 mixes::Mixes::open(&data_dir),
+                history::History::open(&data_dir),
                 engine,
                 cache_dir,
             ));
@@ -221,6 +223,12 @@ pub fn run() {
             commands::mix_add,
             commands::mix_remove,
             commands::mix_move,
+            commands::history_list,
+            commands::history_add,
+            commands::history_remove,
+            commands::history_clear,
+            commands::like_status,
+            commands::like_set,
             commands::group_take_link,
             commands::group_host_local,
             commands::group_set_context,
