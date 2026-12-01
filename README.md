@@ -20,6 +20,8 @@ Every push to `main` builds all three platforms on GitHub Actions. Open the repo
 
 To publish a release, use **Releases → Draft a new release** on GitHub with a tag like `v0.1.0`. A small job attaches every file above from the latest build of that commit, without rebuilding, and uses `RELEASE_NOTES.md` as the description. Build files are kept for 14 days, so publish within two weeks of the last push to `main` (or push again to rebuild).
 
+**Homebrew (macOS):** `brew install --cask benlite0/tempo/tempo` installs the same universal app from the [tap](https://github.com/BenLite0/homebrew-tempo); `brew upgrade` picks up new releases. The tap updates itself when a release is published (the release job needs a `HOMEBREW_TAP_TOKEN` secret that can push to `homebrew-tempo`).
+
 None of the builds are code-signed yet, so each system warns the first time:
 
 - **Windows:** SmartScreen says the publisher is unknown. Click **More info → Run anyway**.
