@@ -129,22 +129,29 @@ pub fn now_ms() -> u64 {
 
 /// Stores tokens in the OS credential store (Keychain / Credential Manager / Secret Service).
 /// Falls back to a file in the app data dir if no credential store is available (e.g. headless Linux).
+///
+/// Tokens are read from the store once per run and then served from memory, and only written when
+/// they change. Every API call needs a token, and on macOS each Keychain read by an app that isn't
+/// notarized can raise an "allow access" prompt, so going to the Keychain each time meant a stream
+/// of prompts.
 pub struct TokenStore {
     fallback_dir: PathBuf,
     /// Portable mode: never touch the Windows Credential Manager; keep logins in encrypted files
     /// in the portable folder instead.
     sealed: bool,
+    /// What the store holds, per service, once read (None = no login saved).
+    cache: std::sync::Mutex<std::collections::HashMap<String, Option<Token>>>,
 }
 
 const KEYRING_SERVICE: &str = "app.tempo.player";
 
 impl TokenStore {
     pub fn new(fallback_dir: PathBuf) -> Self {
-        Self { fallback_dir, sealed: false }
+        Self { fallback_dir, sealed: false, cache: Default::default() }
     }
 
     pub fn portable(dir: PathBuf) -> Self {
-        Self { fallback_dir: dir, sealed: true }
+        Self { fallback_dir: dir, sealed: true, cache: Default::default() }
     }
 
     fn fallback_file(&self, service: &str) -> PathBuf {
@@ -156,6 +163,33 @@ impl TokenStore {
     }
 
     pub fn get(&self, service: &str) -> Option<Token> {
+        if let Some(t) = self.cache.lock().unwrap().get(service) {
+            return t.clone();
+        }
+        let t = self.load(service);
+        self.cache.lock().unwrap().insert(service.to_string(), t.clone());
+        t
+    }
+
+    pub fn set(&self, service: &str, token: Option<&Token>) {
+        {
+            let mut cache = self.cache.lock().unwrap();
+            let same = |a: Option<&Token>, b: Option<&Token>| match (a, b) {
+                (None, None) => true,
+                (Some(a), Some(b)) => serde_json::to_string(a).ok() == serde_json::to_string(b).ok(),
+                _ => false,
+            };
+            if let Some(cur) = cache.get(service) {
+                if same(cur.as_ref(), token) {
+                    return; // unchanged: don't touch the store (and don't prompt)
+                }
+            }
+            cache.insert(service.to_string(), token.cloned());
+        }
+        self.save(service, token);
+    }
+
+    fn load(&self, service: &str) -> Option<Token> {
         if self.sealed {
             // Unreadable (e.g. copied from another PC or Windows account) means signed out.
             let sealed = std::fs::read(self.sealed_file(service)).ok()?;
@@ -172,7 +206,7 @@ impl TokenStore {
         std::fs::read_to_string(self.fallback_file(service)).ok().and_then(|s| serde_json::from_str(&s).ok())
     }
 
-    pub fn set(&self, service: &str, token: Option<&Token>) {
+    fn save(&self, service: &str, token: Option<&Token>) {
         if self.sealed {
             let file = self.sealed_file(service);
             let sealed = token
@@ -245,14 +279,25 @@ mod tests {
         assert_eq!(back.refresh_token.as_deref(), Some("secret-refresh"));
         assert_eq!(back.expires_at, 42);
 
-        // A corrupt file reads as signed out rather than erroring.
+        // A corrupt file reads as signed out (for a store that hasn't read it yet) rather than
+        // erroring; a store that already read it keeps serving the login from memory.
         std::fs::write(dir.join("login-spotify.bin"), b"garbage").unwrap();
         if cfg!(windows) {
-            assert!(store.get("spotify").is_none());
+            assert!(TokenStore::portable(dir.clone()).get("spotify").is_none());
         }
+        assert_eq!(store.get("spotify").unwrap().access_token, "secret-access");
+
+        // Saving the same login again doesn't rewrite the store.
+        std::fs::remove_file(dir.join("login-spotify.bin")).unwrap();
+        store.set("spotify", Some(&t));
+        assert!(!dir.join("login-spotify.bin").exists(), "unchanged token isn't written again");
+        let t2 = Token { access_token: "new".into(), ..t.clone() };
+        store.set("spotify", Some(&t2));
+        assert!(dir.join("login-spotify.bin").exists());
 
         store.set("spotify", None);
         assert!(!dir.join("login-spotify.bin").exists());
+        assert!(store.get("spotify").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

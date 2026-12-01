@@ -20,7 +20,7 @@ Every push to `main` builds all three platforms on GitHub Actions. Open the repo
 
 To publish a release, use **Releases → Draft a new release** on GitHub with a tag like `v0.1.0`. A small job attaches every file above from the latest build of that commit, without rebuilding, and uses `RELEASE_NOTES.md` as the description. Build files are kept for 14 days, so publish within two weeks of the last push to `main` (or push again to rebuild).
 
-**Homebrew (macOS):** `brew install --cask benlite0/tempo/tempo` installs the same universal app from the [tap](https://github.com/BenLite0/homebrew-tempo); `brew upgrade` picks up new releases. The tap updates itself when a release is published (the release job needs a `HOMEBREW_TAP_TOKEN` secret that can push to `homebrew-tempo`).
+**Homebrew (macOS):** `brew tap benlite0/tempo` then `brew install --cask tempo` installs the same universal app from the [tap](https://github.com/BenLite0/homebrew-tempo); `brew upgrade` picks up new releases. The tap updates itself when a release is published (the release job needs a `HOMEBREW_TAP_TOKEN` secret that can push to `homebrew-tempo`).
 
 None of the builds are code-signed yet, so each system warns the first time:
 
@@ -251,7 +251,7 @@ render.yaml             One-click relay deploy
 - **Spotify** needs Premium (owner and listeners), and the Spotify app open on a device unless you use in-app playback. It can't be bit-perfect *through Tempo*, because the Spotify app does the decoding.
 - **Listen together** matches local files by title and artist. Unusual titles, or a different version of a song, can occasionally match wrong.
 - The macOS and Linux builds are compiled and packaged automatically but haven't been tried on a real Mac or Linux desktop yet.
-- **macOS:** because the app is only ad-hoc signed, macOS may ask once after each update whether Tempo can use its saved logins in the Keychain. Click **Always Allow**. Bit-perfect playback leaves the output device at the last lossless track's sample rate; other apps are unaffected apart from macOS resampling them.
+- **macOS:** because the app is only ad-hoc signed, macOS asks once after each update whether Tempo can use its saved logins in the Keychain (once per connected service). Click **Always Allow**; choosing **Allow** means it asks again next launch. Bit-perfect playback leaves the output device at the last lossless track's sample rate; other apps are unaffected apart from macOS resampling them.
 - **Linux:** logins go in the Secret Service keyring (GNOME Keyring, KWallet). Without one running, they're kept in a file only your user can read. If the AppImage opens a blank window or fails with an EGL error on a very new distro, use the `.deb` or `.rpm`, which use your system's own WebKitGTK.
 - The Windows exclusive-mode backend sits behind the `exclusive` cargo feature. If it ever fails to build after a dependency update, set `default = []` under `[features]` in `src-tauri/Cargo.toml` to fall back to shared mode with high-quality resampling.
 - No gapless playback between tracks yet.
