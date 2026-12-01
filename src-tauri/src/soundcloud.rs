@@ -42,6 +42,9 @@ pub struct Track {
     pub link: String,
     /// The uploader, for opening their page (`soundcloud:users:<id>`).
     pub artist_id: String,
+    /// How many times it's been played on SoundCloud (when SoundCloud says).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plays: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -429,6 +432,7 @@ pub(crate) fn norm_track(t: &Value) -> Option<Track> {
         quality: "AAC 160 kbps".into(),
         link: t["permalink_url"].as_str().unwrap_or_default().to_string(),
         artist_id: user_urn(&t["user"]),
+        plays: t["playback_count"].as_u64(),
     })
 }
 

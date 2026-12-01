@@ -129,6 +129,8 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .r-title { color: var(--text); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .r-artist, .r-album { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .r-q { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.r-plays { display: inline-flex; align-items: center; gap: 2px; color: var(--faint); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.r-plays svg { width: 10px; height: 10px; fill: currentColor; }
 .r-dur { text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; }
 .r-actions { display: flex; justify-content: flex-end; gap: 2px; opacity: 0; }
 .row:hover .r-actions { opacity: 1; }

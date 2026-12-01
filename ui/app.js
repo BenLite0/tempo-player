@@ -435,10 +435,17 @@ function rowHtml(t, i) {
     <div class="r-main"><div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
       <div class="r-text"><div class="r-title">${esc(t.title)}</div><div class="r-artist">${artistLinks(t)}</div></div></div>
     <div class="r-album">${t._playedAt ? `<span class="r-when" title="${esc(new Date(t._playedAt).toLocaleString())}">${esc(timeAgo(t._playedAt))}</span>` : albumLink(t)}</div>
-    <div class="r-q"><span class="badge src ${t.source}" title="${t.source}"></span>${qualityBadges(t)}</div>
+    <div class="r-q"><span class="badge src ${t.source}" title="${t.source}"></span>${qualityBadges(t)}${playsBadge(t)}</div>
     <div class="r-dur">${fmt((t.durationMs || 0) / 1000)}</div>
     <div class="r-actions">${rowActions(t)}</div>
   </div>`;
+}
+
+/** SoundCloud play count, e.g. "▶ 1.2M". (Spotify doesn't give apps play counts.) */
+const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+function playsBadge(t) {
+  if (!Number.isFinite(t.plays) || t.plays < 0) return '';
+  return `<span class="r-plays" title="${esc(t.plays.toLocaleString())} plays on SoundCloud">${I.play}${esc(compact.format(t.plays))}</span>`;
 }
 
 function drawTracks(emptyHtml = '') {
@@ -451,28 +458,53 @@ function drawTracks(emptyHtml = '') {
       <div class="thead"><div style="text-align:right">#</div><div>Title</div><div>${state.view.type === 'history' ? 'Played' : 'Album'}</div><div>Quality</div><div style="text-align:right">Time</div><div></div></div>
       ${list.map(rowHtml).join('')}
     </div>
-    ${state.next != null && !state.filter ? '<div class="load-more"><button class="btn" id="load-more">Load more</button></div>' : ''}`;
+    ${state.next != null && !state.filter ? `<div class="load-more" id="load-more">${moreFailed === state.viewToken ? '<button class="btn" data-more-retry>Couldn’t load more. Try again</button>' : '<div class="spinner"></div>'}</div>` : ''}`;
+  watchLoadMore();
+}
+
+// ---------------------------------------------------------------- endless scrolling
+// Long lists (Spotify, SoundCloud) load their next page as you get near the bottom.
+let loadingMore = false;
+let moreFailed = null; // the view whose last page failed to load (then it waits for a click)
+const moreObserver = new IntersectionObserver((entries) => {
+  if (entries.some((en) => en.isIntersecting)) loadMore();
+}, { root: $('#content'), rootMargin: '0px 0px 800px 0px' });
+
+function watchLoadMore() {
+  moreObserver.disconnect();
+  const el = $('#load-more');
+  if (el && moreFailed !== state.viewToken) moreObserver.observe(el);
 }
 
 async function loadMore() {
-  const btn = $('#load-more');
-  if (!btn || !state.loader) return;
-  btn.disabled = true;
-  btn.textContent = 'Loading…';
+  if (loadingMore || state.next == null || !state.loader || state.filter) return;
+  const token = state.viewToken;
+  loadingMore = true;
   try {
     const page = await state.loader(state.next);
+    if (token !== state.viewToken) return; // moved to another page meanwhile
     state.tracks.push(...page.tracks);
     state.next = page.next;
-    drawTracks();
+    moreFailed = null;
   } catch (e) {
+    if (token !== state.viewToken) return;
+    moreFailed = token;
     toast(e.message, { error: true });
-    btn.disabled = false;
-    btn.textContent = 'Load more';
+  } finally {
+    loadingMore = false;
   }
+  if (token !== state.viewToken) return;
+  // Keep the scroll position: redrawing the list replaces it.
+  const content = $('#content'), top = content.scrollTop;
+  drawTracks();
+  content.scrollTop = top;
 }
 
 $('#view-body').addEventListener('click', guard(async (e) => {
-  if (e.target.id === 'load-more') return loadMore();
+  if (e.target.closest('[data-more-retry]')) {
+    moreFailed = null;
+    return loadMore();
+  }
   const chip = e.target.closest('[data-chip]');
   if (chip) {
     state.searchChip = chip.dataset.chip;
@@ -982,7 +1014,9 @@ function renderQueue() {
 /** A listener sees the session's queue: what the host is playing and what's coming up. */
 function renderSessionQueue() {
   const m = group.latest;
-  const row = (t, cur) => `<div class="q-item${cur ? ' current' : ''}">
+  const canMove = group.canControl;
+  const row = (t, cur, k) => `<div class="q-item${cur ? ' current' : canMove ? ' movable' : ''}"${cur ? '' : ` data-q="${k}"`}>
+      ${!cur && canMove ? `<span class="q-grip" aria-hidden="true">${I.grip}</span>` : ''}
       <div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
       <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}</div></div>
     </div>`;
@@ -990,13 +1024,22 @@ function renderSessionQueue() {
   const host = esc(group.hostName || 'the host');
   $('#queue-list').innerHTML =
     (m?.track ? `<div class="q-label">Now playing</div>${row(m.track, true)}` : '<div class="empty" style="padding:30px 10px"><p>Nothing playing in the session yet</p></div>') +
-    (up.length ? `<div class="q-label">Up next</div>${up.map((t) => row(t, false)).join('')}` : '') +
+    (up.length ? `<div class="q-label">Up next${canMove ? '<span class="q-hint">Drag to reorder</span>' : ''}</div>${up.map((t, k) => row(t, false, k)).join('')}` : '') +
     (up.length >= 25 ? `<p class="g-note" style="text-align:center">Showing the next 25.</p>` : '') +
     `<p class="g-note" style="text-align:center">${host} manages the queue${group.hostMeta.allowSuggestions !== false ? `. Press ${I.queue} on any song to add it.` : '.'}</p>`;
 }
 group.addEventListener('change', () => {
   if (group.role === 'guest' || $('#queue-title').textContent !== 'Queue') renderQueue();
 });
+
+/** A listener reordering the session's queue: ask the host, and show the new order right away. */
+function moveInSession(from, to) {
+  const up = group.latest?.upcoming;
+  if (!up?.[from] || !group.control('move', { from, to, id: up[from].id })) return renderQueue();
+  const [t] = up.splice(from, 1);
+  up.splice(to, 0, t);
+  renderQueue();
+}
 
 $('#queue-list').addEventListener('click', (e) => {
   if (queueDragJustEnded) return;
@@ -1018,7 +1061,7 @@ const qList = $('#queue-list');
 qList.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || e.target.closest('button')) return;
   const it = e.target.closest('.q-item.movable');
-  if (!it || group.role === 'guest') return;
+  if (!it || (group.role === 'guest' && !group.canControl)) return;
   queueDrag = { el: it, from: +it.dataset.q, id: e.pointerId, y0: e.clientY, active: false, to: null, stale: false };
 });
 
@@ -1064,8 +1107,10 @@ function endQueueDrag(e, apply) {
   queueDragJustEnded = true;
   setTimeout(() => (queueDragJustEnded = false), 0);
   qList.classList.remove('reordering');
-  if (apply && d.to != null && d.to !== d.from) player.move(d.from, d.to);
-  else renderQueue();
+  if (apply && d.to != null && d.to !== d.from) {
+    if (group.role === 'guest') moveInSession(d.from, d.to);
+    else player.move(d.from, d.to);
+  } else renderQueue();
   if (d.stale) renderQueue();
 }
 qList.addEventListener('pointerup', (e) => endQueueDrag(e, true));
@@ -1794,6 +1839,11 @@ group.addEventListener('change', renderControlLock);
 group.addEventListener('control', (e) => {
   const { action, pos, from } = e.detail;
   if (!state.settings.groupAllowControl || !player.current) return;
+  if (action === 'move') {
+    // Reordering is quiet: everyone sees the new order in their queue.
+    player.move(e.detail.from, e.detail.to);
+    return;
+  }
   const who = from?.name || 'A listener';
   let note = '';
   if (action === 'next') {

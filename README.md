@@ -73,6 +73,10 @@ It skips songs you've recently played and is off while you're listening along to
 
 The queue button (bottom right) shows what's playing and what's next. Drag songs by their row to reorder them, the bin icon removes one, double-click plays one now, and **Clear** empties what's coming up. In Listen together, listeners see the session's queue here instead.
 
+## Play counts
+
+SoundCloud songs show how many times they've been played on SoundCloud (▸ 1.2M) next to their quality. Spotify doesn't give apps play counts (its Web API never has), and since February 2026 it doesn't give new developer apps its popularity score either, so Spotify songs show none.
+
 ## Liking songs
 
 The **Add to mix** button next to the song in the player bar puts the playing song (from any source, your own files included) into a mix or a new one. The ♡ beside it saves the playing song to your account: **Liked Songs** for Spotify, your **likes** for SoundCloud. It fills in when the song is already liked; click again to remove it.
@@ -169,8 +173,8 @@ Website mode works with Listen together too: friends using it hear SoundCloud so
 
 Click the people icon in the player bar, then **Start session**, and send the invite link. Friends click it, Tempo opens, and they hear what you're playing at the same moment you do. You stay in control. They can add songs to your queue unless you turn that off.
 
-- **Letting listeners skip and seek.** Turn on **Let listeners skip, go back and seek** in the session panel. Listeners' ⏮ ⏭ and seek bar then work for everyone: the request goes to your Tempo, which does it, and everyone sees who did it ("Alex skipped"). Two people pressing skip at once skip one song. While it's off, those controls are dimmed for listeners. Play/pause and the queue stay yours. This needs the updated relay (see below).
-- **The queue.** Listeners' queue button shows the session's queue (what's playing and the next 25), the same as the session panel. You can drag songs in your queue to reorder them, and listeners see the new order right away.
+- **Letting listeners skip and seek.** Turn on **Let listeners skip, go back and seek** in the session panel. Listeners' ⏮ ⏭ and seek bar then work for everyone, and they can drag songs in the queue to reorder it: the request goes to your Tempo, which does it, and everyone sees who did it ("Alex skipped"). Two people pressing skip at once skip one song. While it's off, those controls are dimmed for listeners. Play/pause and the queue stay yours. This needs the updated relay (see below).
+- **The queue.** Listeners' queue button shows the session's queue (what's playing and the next 25), the same as the session panel. You can drag songs in your queue to reorder them (so can listeners, with the setting above), and everyone sees the new order right away.
 
 **How the sync works.** Everyone connects to a small *relay* server. You (the host) publish what's playing, whether it's paused, and the position, all stamped with the relay's clock. Each listener measures their offset from that clock (ping/pong, keeping the fastest round trip), works out where you are *right now*, starts the same song from that point, and keeps correcting drift. Local files and SoundCloud stay within about 0.35 s. Spotify, which is slower to control, stays within about 1.5 s.
 

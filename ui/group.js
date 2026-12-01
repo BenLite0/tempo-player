@@ -211,13 +211,16 @@ export class Group extends EventTarget {
   }
 
   /**
-   * Listener: ask the host to skip ('next'), go back ('prev') or jump to `pos` seconds ('seek').
-   * The request names the song it's about, so two people pressing skip at once skip one song.
+   * Listener: ask the host to skip ('next'), go back ('prev'), jump to `arg` seconds ('seek'), or
+   * move a queued song ('move', arg = { from, to, id }: positions in the up-next list). The request
+   * names the playing song, so two people pressing skip at once skip one song.
    */
-  control(action, pos) {
-    if (!this.canControl || !['next', 'prev', 'seek'].includes(action)) return false;
+  control(action, arg) {
+    if (!this.canControl || !['next', 'prev', 'seek', 'move'].includes(action)) return false;
     const msg = { t: 'control', action, trackId: this.latest.track.id };
-    if (action === 'seek') msg.pos = Math.max(0, +pos || 0);
+    if (action === 'seek') msg.pos = Math.max(0, +arg || 0);
+    // ("from" is taken: the relay stamps every message with its sender.)
+    if (action === 'move') Object.assign(msg, { fromIndex: arg.from, toIndex: arg.to, id: arg.id });
     this._send(msg);
     return true;
   }
@@ -386,13 +389,24 @@ export class Group extends EventTarget {
       }
       case 'control': {
         if (this.role !== 'host' || !this.allowControl) return;
-        const action = ['next', 'prev', 'seek'].includes(m.action) ? m.action : null;
+        const action = ['next', 'prev', 'seek', 'move'].includes(m.action) ? m.action : null;
         const pos = Number.isFinite(+m.pos) ? Math.max(0, +m.pos) : null;
         if (!action || (action === 'seek' && pos === null)) return;
         // Ignore requests about a song that's no longer playing (someone else already skipped).
-        // (Compared the way listeners see the song: their copy went through cleanShared.)
-        if (cleanShared(shareTrack(this.player.current))?.id !== str(m.trackId, 120)) return;
-        this.dispatchEvent(new CustomEvent('control', { detail: { action, pos, from: { name: str(m.from?.name, 40) || 'A listener' } } }));
+        // (Compared the way listeners see songs: their copies went through cleanShared.)
+        const seen = (t) => cleanShared(shareTrack(t))?.id;
+        if (seen(this.player.current) !== str(m.trackId, 120)) return;
+        const detail = { action, pos, from: { name: str(m.from?.name, 40) || 'A listener' } };
+        if (action === 'move') {
+          const p = this.player;
+          const from = Number.isInteger(m.fromIndex) ? m.fromIndex : -1;
+          const to = Number.isInteger(m.toIndex) ? m.toIndex : -1;
+          const up = p.upcoming(25);
+          // Only songs listeners can see (the next 25), and only if the list hasn't changed under them.
+          if (from < 0 || to < 0 || from >= up.length || to >= up.length || seen(up[from]) !== str(m.id, 120)) return;
+          Object.assign(detail, { from: p.index + 1 + from, to: p.index + 1 + to, title: up[from].title, by: detail.from });
+        }
+        this.dispatchEvent(new CustomEvent('control', { detail }));
         return;
       }
       case 'notice':
