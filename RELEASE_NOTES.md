@@ -15,6 +15,9 @@ Then open **Settings** to connect your accounts. The README has the details.
 ## What's new in 0.1.2
 
 - **macOS: no more repeated Keychain prompts.** Tempo used to read your logins from the Keychain on every request, and macOS asked permission each time. It now reads them once when it starts. After updating, macOS asks once per connected service: click **Always Allow** and it won't ask again until the next update.
+- **SoundCloud volume:** **Loud** now works like Spotify's Loud: quiet songs are turned all the way up, with a limiter so nothing distorts. A new **Fine-tune** slider (−6 to +6 dB) in Settings → SoundCloud lets you match it to Spotify by ear.
+- **SoundCloud likes** in website mode: SoundCloud turned likes away ("won't play this track here"). Tempo now sends them the way soundcloud.com does when that happens.
+- Choosing a volume level in Settings no longer shifts the whole window up, leaving a grey band under the player.
 - **Homebrew:** `brew tap benlite0/tempo` then `brew install --cask tempo`, and `brew upgrade` for new versions.
 
 Everything from 0.1.1 (SoundCloud volume normalization, the like button, History, shared controls in Listen together and more) is in the [0.1.1 release notes](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.1).

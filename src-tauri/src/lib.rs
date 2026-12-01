@@ -113,7 +113,7 @@ pub fn run() {
                 settings.output_device.clone(),
                 settings.bit_perfect,
                 settings.volume,
-                audio::loudness::target_for(&settings.soundcloud_loudness),
+                audio::loudness::level_for(&settings.soundcloud_loudness, settings.soundcloud_loudness_trim),
                 cache_dir.join("loudness.json"),
             );
             let http = reqwest::Client::builder().user_agent("Tempo/0.1").build()?;

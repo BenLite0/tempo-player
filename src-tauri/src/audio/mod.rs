@@ -79,8 +79,8 @@ enum Cmd {
     },
     /// A background loudness measurement finished.
     Measured { key: String, m: loudness::Measurement },
-    /// Target loudness in LUFS, or None to turn normalization off.
-    LoudnessTarget(Option<f64>),
+    /// Normalization level, or None to turn it off.
+    LoudnessTarget(Option<loudness::Level>),
     Pause,
     Resume,
     Stop,
@@ -101,7 +101,7 @@ impl Engine {
         device: Option<String>,
         bit_perfect: bool,
         volume: f32,
-        loudness_target: Option<f64>,
+        loudness_target: Option<loudness::Level>,
         loudness_cache: PathBuf,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
@@ -176,8 +176,8 @@ impl Engine {
     pub fn set_output(&self, device: Option<String>, bit_perfect: bool) {
         self.send(Cmd::Output { device, bit_perfect })
     }
-    pub fn set_loudness_target(&self, lufs: Option<f64>) {
-        self.send(Cmd::LoudnessTarget(lufs))
+    pub fn set_loudness_target(&self, level: Option<loudness::Level>) {
+        self.send(Cmd::LoudnessTarget(level))
     }
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
@@ -212,7 +212,7 @@ struct EngineThread {
     last_emit: Instant,
     /// For background loudness measurements to report back.
     tx: Option<mpsc::Sender<Cmd>>,
-    loudness_target: Option<f64>,
+    loudness_target: Option<loudness::Level>,
     loudness: Option<loudness::Cache>,
 }
 

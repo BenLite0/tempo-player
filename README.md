@@ -156,7 +156,8 @@ In a **Listen together** session, everyone can play and search SoundCloud throug
 Spotify evens out loudness on its own; SoundCloud doesn't, so uploads range from barely audible to clipping-loud. Tempo normalizes SoundCloud the way Spotify does, to the same levels (**Settings → SoundCloud → Volume normalization**): **Quiet** −19 LUFS, **Normal** −14 LUFS (default, Spotify's default too), **Loud** −11 LUFS, or **Off**. Pick the one that matches Spotify's *Settings → Playback → Volume level* and the two sources play at about the same volume.
 
 - The first time a track plays, Tempo measures its opening seconds before it starts (a few hundredths of a second) and the whole track in the background (ITU-R BS.1770, the standard Spotify uses). The result is saved, so later plays start at the exact level right away.
-- Loud tracks are turned down. Quiet tracks are turned up only as far as their peaks allow (kept 1 dB below full scale), so nothing clips. Changes glide over about half a second rather than jumping.
+- Loud tracks are turned down. On Quiet and Normal, quiet tracks are turned up only as far as their peaks allow (kept 1 dB below full scale). On **Loud**, like Spotify's Loud, they're turned all the way up and a limiter catches the peaks. Changes glide over about half a second rather than jumping.
+- **Fine-tune** (−6 to +6 dB) moves the level if SoundCloud still sounds quieter or louder than Spotify to you; turning it up also switches the limiter on. If Spotify sounds much louder, check its **Normalize volume** setting: with it off, Spotify plays songs at their mastered loudness, which is often well above −14 LUFS.
 - It applies to streams and to artists' original files. Normalized audio isn't bit-perfect, so originals lose the *Bit-perfect* badge while it's on; set it to **Off** if you'd rather have untouched originals. Your own files and Spotify are never changed.
 
 ### Website mode (unofficial, opt-in)

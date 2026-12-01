@@ -681,6 +681,12 @@ function renderSettings() {
       <p>SoundCloud uploads range from very quiet to very loud. Tempo measures each track the first time it plays and evens them out to the same loudness Spotify uses. Pick the level that matches Spotify's <b>Settings → Playback → Volume level</b>; Normal is Spotify's default.</p>
       <div class="seg" role="radiogroup" aria-label="SoundCloud volume normalization">${[['off', 'Off'], ['quiet', 'Quiet'], ['normal', 'Normal'], ['loud', 'Loud']]
         .map(([v, l]) => `<label><input type="radio" name="sc-norm" value="${v}" ${(s.soundcloudLoudness || 'normal') === v ? 'checked' : ''}/><span>${l}</span></label>`).join('')}</div>
+      <div class="trim-row${s.soundcloudLoudness === 'off' ? ' disabled' : ''}">
+        <span>Fine-tune</span>
+        <input type="range" id="sc-trim" min="-6" max="6" step="1" value="${+s.soundcloudLoudnessTrim || 0}" style="--p:${((+s.soundcloudLoudnessTrim || 0) + 6) / 12 * 100}%" ${s.soundcloudLoudness === 'off' ? 'disabled' : ''} aria-label="SoundCloud loudness fine-tune"/>
+        <output id="sc-trim-val">${trimLabel(+s.soundcloudLoudnessTrim || 0)}</output>
+      </div>
+      <p class="g-note">Still quieter or louder than Spotify? Nudge it here. Also check that Spotify's own <b>Normalize volume</b> is on; with it off, Spotify plays songs as loud as they were mastered.</p>
     </div>
 
     <div class="card">
@@ -715,6 +721,12 @@ function renderSettings() {
   </div>`;
 }
 
+$('#view-body').addEventListener('input', (e) => {
+  if (e.target.id === 'sc-trim') {
+    $('#sc-trim-val').textContent = trimLabel(+e.target.value);
+    e.target.style.setProperty('--p', `${(+e.target.value + 6) / 12 * 100}%`);
+  }
+});
 $('#view-body').addEventListener('change', guard(async (e) => {
   const id = e.target.id;
   if (id === 'sp-id') await saveSettings({ spotifyClientId: e.target.value });
@@ -724,7 +736,13 @@ $('#view-body').addEventListener('change', guard(async (e) => {
   if (id === 'bitperfect') await saveSettings({ bitPerfect: e.target.checked });
   if (e.target.name === 'sp-playback') await setSpotifyPlayback(e.target.value);
   if (e.target.name === 'sc-mode') await setSoundcloudMode(e.target.value);
-  if (e.target.name === 'sc-norm') await saveSettings({ soundcloudLoudness: e.target.value });
+  if (e.target.name === 'sc-norm') {
+    await saveSettings({ soundcloudLoudness: e.target.value });
+    const off = e.target.value === 'off';
+    $('#sc-trim').disabled = off;
+    $('#sc-trim').closest('.trim-row').classList.toggle('disabled', off);
+  }
+  if (e.target.id === 'sc-trim') await saveSettings({ soundcloudLoudnessTrim: +e.target.value });
   if (id === 'relay-admin') await saveSettings({ relayAdminKey: e.target.value.trim() });
   if (id === 'g-set-name') await saveSettings({ groupName: e.target.value.trim() });
   if (id === 'g-set-relay') await saveSettings({ relayUrl: e.target.value.trim().replace(/\/+$/, '') });
@@ -2041,6 +2059,10 @@ function scOfficialSettings(s) {
         <div id="inv-out"></div>
       </details>
 `;
+}
+
+function trimLabel(db) {
+  return db === 0 ? '0 dB' : `${db > 0 ? '+' : '−'}${Math.abs(db)} dB`;
 }
 
 function loginStoreName() {

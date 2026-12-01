@@ -60,6 +60,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "soundcloudMode",
         "autoplay",
         "soundcloudLoudness",
+        "soundcloudLoudnessTrim",
     ];
     let before = state.settings();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
@@ -79,12 +80,20 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
     if !["off", "quiet", "normal", "loud"].contains(&next.soundcloud_loudness.as_str()) {
         next.soundcloud_loudness = before.soundcloud_loudness.clone();
     }
+    next.soundcloud_loudness_trim = if next.soundcloud_loudness_trim.is_finite() {
+        next.soundcloud_loudness_trim.clamp(-6.0, 6.0).round()
+    } else {
+        0.0
+    };
     let saved = state.update_settings(|s| *s = next)?;
     if saved.output_device != before.output_device || saved.bit_perfect != before.bit_perfect {
         state.engine.set_output(saved.output_device.clone(), saved.bit_perfect);
     }
-    if saved.soundcloud_loudness != before.soundcloud_loudness {
-        state.engine.set_loudness_target(crate::audio::loudness::target_for(&saved.soundcloud_loudness));
+    if saved.soundcloud_loudness != before.soundcloud_loudness || saved.soundcloud_loudness_trim != before.soundcloud_loudness_trim {
+        state.engine.set_loudness_target(crate::audio::loudness::level_for(
+            &saved.soundcloud_loudness,
+            saved.soundcloud_loudness_trim,
+        ));
     }
     let _ = app.emit("settings://changed", ());
     Ok(())

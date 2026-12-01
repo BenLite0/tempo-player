@@ -216,7 +216,9 @@ async fn send(st: &AppState, method: reqwest::Method, path_or_url: &str) -> Resu
                     }
                     return Err("Your SoundCloud sign-in expired. Sign in again in Settings → SoundCloud.".into());
                 }
-                return Err(if code == 403 {
+                return Err(if code == 403 && method != reqwest::Method::GET {
+                    "SoundCloud refused that request.".into()
+                } else if code == 403 {
                     "SoundCloud won't play this track here.".into()
                 } else {
                     "SoundCloud refused the request. Sign in again in Settings → SoundCloud.".into()
@@ -238,6 +240,82 @@ async fn me_id(st: &AppState) -> Result<u64, String> {
     *ME.lock().unwrap() = Some(id);
     Ok(id)
 }
+
+// ---------------------------------------------------------------- requests from a real browser
+
+const ACTION_WINDOW: &str = "soundcloud-action";
+
+/// Sends one API request from a hidden soundcloud.com page and returns the HTTP status. Used for
+/// writes (likes) that SoundCloud refuses from anything but a browser. The page shares the sign-in
+/// window's browser profile, so it carries the same cookies as the website.
+async fn browser_write(app: &AppHandle, method: &reqwest::Method, url: &str, token: &str) -> Result<u16, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    // Only an API URL and a plain token go into the page.
+    if !url.starts_with(API) || !token.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+        return Err("Couldn't send that to SoundCloud.".into());
+    }
+    let _busy = ACTION.get_or_init(Default::default).lock().await; // one at a time
+    if let Some(w) = app.get_webview_window(ACTION_WINDOW) {
+        let _ = w.close();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let loaded = Arc::new(AtomicBool::new(false));
+    let flag = loaded.clone();
+    let w = tauri::WebviewWindowBuilder::new(app, ACTION_WINDOW, tauri::WebviewUrl::External(HOME.parse().map_err(|_| "bad url")?))
+        .title("SoundCloud")
+        .visible(false)
+        .focused(false)
+        .on_page_load(move |_w, p| {
+            if matches!(p.event(), tauri::webview::PageLoadEvent::Finished) {
+                flag.store(true, Ordering::SeqCst);
+            }
+        })
+        .build()
+        .map_err(|e| format!("Couldn't reach SoundCloud: {e}"))?;
+    let result = async {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while !loaded.load(Ordering::SeqCst) {
+            if Instant::now() > deadline {
+                return Err("SoundCloud took too long to load.".to_string());
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let tag = format!("tempo-{}", now_ms());
+        let js = format!(
+            r#"(async () => {{
+  let s = 'x';
+  for (const credentials of ['include', 'omit']) {{
+    try {{
+      const r = await fetch({url}, {{ method: {method}, headers: {{ Authorization: {auth} }}, credentials }});
+      s = r.status;
+      break;
+    }} catch (e) {{}}
+  }}
+  location.hash = {tag} + '-' + s;
+}})();"#,
+            url = json!(url),
+            method = json!(method.as_str()),
+            auth = json!(format!("OAuth {token}")),
+            tag = json!(tag),
+        );
+        w.eval(&js).map_err(|e| e.to_string())?;
+        let prefix = format!("{tag}-");
+        while Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let frag = w.url().ok().and_then(|u| u.fragment().map(String::from));
+            if let Some(rest) = frag.as_deref().and_then(|f| f.strip_prefix(&prefix)) {
+                return rest.parse::<u16>().map_err(|_| "Couldn't reach SoundCloud.".to_string());
+            }
+        }
+        Err("SoundCloud didn't answer.".to_string())
+    }
+    .await;
+    let _ = w.close();
+    result
+}
+
+static ACTION: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 // ---------------------------------------------------------------- sign-in
 
@@ -551,16 +629,33 @@ pub async fn is_liked(st: &AppState, urn: &str) -> Result<Option<bool>, String> 
 }
 
 pub async fn set_liked(st: &AppState, urn: &str, liked: bool) -> Result<(), String> {
-    if token(st).is_none() {
+    let Some(tok) = token(st) else {
         return Err("Sign in to SoundCloud (Settings → SoundCloud) to like songs.".into());
-    }
+    };
     let id = numeric_id(urn)?;
     let me = me_id(st).await?;
     let method = if liked { reqwest::Method::PUT } else { reqwest::Method::DELETE };
-    match send(st, method, &format!("/users/{me}/track_likes/{id}")).await {
+    let path = format!("/users/{me}/track_likes/{id}");
+    let url = with_client_id(&path, &client_id(st).await?)?;
+    let done = |code: u16| (200..300).contains(&code) || (code == 404 && !liked); // 404: already not liked
+    match fetch(st, &method, &url, Some(&tok)).await {
         Ok(_) => {}
-        Err(e) if !liked && e.starts_with("Not found") => {} // already not liked
-        Err(e) => return Err(e),
+        Err(Fail::Status(404)) if !liked => {}
+        // SoundCloud's bot protection turns away likes that don't come from a browser, so send it
+        // from one: a hidden soundcloud.com page, the way the website itself does it.
+        Err(Fail::Status(403)) => {
+            let app = APP.get().ok_or("not ready")?;
+            let code = browser_write(app, &method, &url, &tok).await?;
+            if !done(code) {
+                return Err(format!("SoundCloud didn't accept the {} (error {code}).", if liked { "like" } else { "unlike" }));
+            }
+        }
+        // Anything else (e.g. an expired sign-in): the usual path, which renews and retries.
+        Err(_) => match send(st, method, &path).await {
+            Ok(_) => {}
+            Err(e) if !liked && e.starts_with("Not found") => {}
+            Err(e) => return Err(e),
+        },
     }
     if let Some((_, ids)) = LIKED.lock().unwrap().as_mut() {
         if liked {

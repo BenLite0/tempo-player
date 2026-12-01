@@ -43,6 +43,8 @@ pub struct Settings {
     pub autoplay: bool,
     /// SoundCloud volume normalization, matching Spotify's levels: "off", "quiet", "normal", "loud".
     pub soundcloud_loudness: String,
+    /// Fine-tune for that level, in dB (−6 to +6).
+    pub soundcloud_loudness_trim: f64,
 }
 
 impl Default for Settings {
@@ -71,6 +73,7 @@ impl Default for Settings {
             soundcloud_web_client_id: String::new(),
             autoplay: true,
             soundcloud_loudness: "normal".into(),
+            soundcloud_loudness_trim: 0.0,
         }
     }
 }
