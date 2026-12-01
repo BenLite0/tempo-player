@@ -129,6 +129,14 @@ How it works: SoundCloud's keys identify the *app*, not the listener. Your relay
 
 In a **Listen together** session, everyone can play and search SoundCloud through the relay even without an invite.
 
+### Volume normalization
+
+Spotify evens out loudness on its own; SoundCloud doesn't, so uploads range from barely audible to clipping-loud. Tempo normalizes SoundCloud the way Spotify does, to the same levels (**Settings → SoundCloud → Volume normalization**): **Quiet** −19 LUFS, **Normal** −14 LUFS (default, Spotify's default too), **Loud** −11 LUFS, or **Off**. Pick the one that matches Spotify's *Settings → Playback → Volume level* and the two sources play at about the same volume.
+
+- The first time a track plays, Tempo measures its opening seconds before it starts (a few hundredths of a second) and the whole track in the background (ITU-R BS.1770, the standard Spotify uses). The result is saved, so later plays start at the exact level right away.
+- Loud tracks are turned down. Quiet tracks are turned up only as far as their peaks allow (kept 1 dB below full scale), so nothing clips. Changes glide over about half a second rather than jumping.
+- It applies to streams and to artists' original files. Normalized audio isn't bit-perfect, so originals lose the *Bit-perfect* badge while it's on; set it to **Off** if you'd rather have untouched originals. Your own files and Spotify are never changed.
+
 ### Website mode (unofficial, opt-in)
 
 **Settings → SoundCloud → How Tempo connects → Website mode** lets anyone use SoundCloud in Tempo with just their SoundCloud login: no keys, no invite, no relay. Tempo then talks to SoundCloud the way the soundcloud.com website does:
@@ -187,7 +195,7 @@ npm run dev      # run in development
 npm run build    # packages for this OS → src-tauri/target/release/bundle/
 ```
 
-Tests: `cd src-tauri && cargo test` (audio PCM encoding, HLS parsing, mixes, portable paths and encrypted logins) and `cd relay && cargo test` (session routing).
+Tests: `cd src-tauri && cargo test` (audio PCM encoding, HLS parsing, mixes, portable paths and encrypted logins, loudness measurement) and `cd relay && cargo test` (session routing).
 
 ## Project layout
 
@@ -198,6 +206,7 @@ ui/                     Web UI (plain HTML/CSS/JS, no build step)
   group.js              Session client: relay clock sync, host publishing, guest drift correction
 src-tauri/src/
   audio/                Bit-perfect engine: symphonia decode → ring buffer → WASAPI exclusive / cpal
+    loudness.rs         SoundCloud volume normalization (BS.1770 loudness, Spotify's levels)
   spotify.rs            Web API + Spotify Connect control (2026 Development Mode endpoints)
   soundcloud.rs, hls.rs SoundCloud API, original files, HLS streams
   mixes.rs              Cross-service playlists

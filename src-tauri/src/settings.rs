@@ -39,6 +39,8 @@ pub struct Settings {
     pub soundcloud_web_client_id: String,
     /// Keep playing similar songs when the queue runs out.
     pub autoplay: bool,
+    /// SoundCloud volume normalization, matching Spotify's levels: "off", "quiet", "normal", "loud".
+    pub soundcloud_loudness: String,
 }
 
 impl Default for Settings {
@@ -65,6 +67,7 @@ impl Default for Settings {
             soundcloud_mode: "official".into(),
             soundcloud_web_client_id: String::new(),
             autoplay: true,
+            soundcloud_loudness: "normal".into(),
         }
     }
 }

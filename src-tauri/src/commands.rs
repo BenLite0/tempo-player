@@ -58,6 +58,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "relayAdminKey",
         "soundcloudMode",
         "autoplay",
+        "soundcloudLoudness",
     ];
     let before = state.settings();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
@@ -73,10 +74,16 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
             current[*key] = v;
         }
     }
-    let next: crate::settings::Settings = serde_json::from_value(current).map_err(|e| e.to_string())?;
+    let mut next: crate::settings::Settings = serde_json::from_value(current).map_err(|e| e.to_string())?;
+    if !["off", "quiet", "normal", "loud"].contains(&next.soundcloud_loudness.as_str()) {
+        next.soundcloud_loudness = before.soundcloud_loudness.clone();
+    }
     let saved = state.update_settings(|s| *s = next)?;
     if saved.output_device != before.output_device || saved.bit_perfect != before.bit_perfect {
         state.engine.set_output(saved.output_device.clone(), saved.bit_perfect);
+    }
+    if saved.soundcloud_loudness != before.soundcloud_loudness {
+        state.engine.set_loudness_target(crate::audio::loudness::target_for(&saved.soundcloud_loudness));
     }
     let _ = app.emit("settings://changed", ());
     Ok(())
@@ -447,14 +454,14 @@ pub struct PlayRequest {
 #[tauri::command]
 pub async fn engine_play(app: AppHandle, state: State<'_, AppState>, req: PlayRequest) -> R<()> {
     let gen = state.engine.begin_load(&req.id, &app);
-    let (source, label) = match req.source.as_str() {
+    let (source, label, loudness_key) = match req.source.as_str() {
         "local" => {
             let path = req.path.clone().ok_or("Missing file path")?;
             if !state.library.contains_path(&path) {
                 return Err("That file isn't in your library.".into());
             }
             let label = state.library.get(&req.id).map(|t| t.quality).unwrap_or_default();
-            (Source::File(PathBuf::from(path)), label)
+            (Source::File(PathBuf::from(path)), label, None)
         }
         "soundcloud" => resolve_soundcloud(&app, &state, &req).await?,
         other => return Err(format!("'{other}' tracks aren't played by the local engine")),
@@ -463,10 +470,11 @@ pub async fn engine_play(app: AppHandle, state: State<'_, AppState>, req: PlayRe
         return Ok(()); // user already picked something else
     }
     let id = req.id.clone();
-    blocking(&app, move |app| app.state::<AppState>().engine.load(gen, id, source, label)).await
+    blocking(&app, move |app| app.state::<AppState>().engine.load(gen, id, source, label, loudness_key)).await
 }
 
-async fn resolve_soundcloud(app: &AppHandle, state: &AppState, req: &PlayRequest) -> R<(Source, String)> {
+/// The audio for a SoundCloud track, a label for it, and its key in the loudness cache.
+async fn resolve_soundcloud(app: &AppHandle, state: &AppState, req: &PlayRequest) -> R<(Source, String, Option<String>)> {
     let urn = req.urn.clone().ok_or("Missing SoundCloud URN")?;
     if state.settings().prefer_soundcloud_originals && req.original_playable {
         let dir = state.cache_dir.join("originals");
@@ -493,13 +501,13 @@ async fn resolve_soundcloud(app: &AppHandle, state: &AppState, req: &PlayRequest
                 } else {
                     format!("Original {fmt}")
                 };
-                return Ok((Source::File(p), label));
+                return Ok((Source::File(p), label, Some(format!("{urn}|original"))));
             }
             Err(e) => log::warn!("original unavailable, using stream: {e}"),
         }
     }
     let s = soundcloud::fetch_stream(app, state, &req.id, &urn).await?;
-    Ok((Source::Memory { data: s.data, ext: s.ext.to_string() }, s.label))
+    Ok((Source::Memory { data: s.data, ext: s.ext.to_string() }, s.label, Some(format!("{urn}|stream"))))
 }
 
 #[tauri::command]

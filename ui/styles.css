@@ -297,6 +297,12 @@ input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
 .g-radio input { accent-color: var(--accent); margin-top: 2px; }
 .g-radio small { display: block; color: var(--faint); font-size: 12px; margin-top: 2px; }
 .g-radio.disabled { cursor: default; opacity: 0.6; }
+.seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 999px; padding: 3px; gap: 2px; margin-top: 4px; }
+.seg label { cursor: pointer; }
+.seg input { position: absolute; opacity: 0; pointer-events: none; }
+.seg span { display: block; padding: 5px 14px; border-radius: 999px; font-size: 13px; color: var(--muted); }
+.seg input:checked + span { background: var(--accent); color: var(--bg); font-weight: 600; }
+.seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .g-wide { width: 100%; justify-content: center; margin-top: 14px; }
 .g-status { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); margin: 6px 0 14px; }
 .g-status i { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }

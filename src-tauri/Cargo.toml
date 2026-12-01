@@ -37,6 +37,7 @@ symphonia = { version = "0.5.4", features = ["all"] }   # FLAC, ALAC, WAV, AIFF,
 cpal = "0.15"
 rubato = "0.15"
 rtrb = "0.3"
+ebur128 = "0.1"   # BS.1770 loudness, for SoundCloud volume normalization
 
 [target.'cfg(windows)'.dependencies]
 wasapi = { version = "0.13", optional = true }

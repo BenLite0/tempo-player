@@ -627,6 +627,11 @@ function renderSettings() {
       <label class="g-radio"><input type="radio" name="sc-mode" value="web" ${s.soundcloudMode === 'web' ? 'checked' : ''}/> <span>Website mode (unofficial)<small>Sign in with any SoundCloud account; Tempo talks to SoundCloud the way soundcloud.com does. Against SoundCloud's API terms: it can stop working without warning, and SoundCloud could act on accounts that use it.</small></span></label>
       <div class="set-divider"></div>
       ${s.soundcloudMode === 'web' ? scWebSettings(s) : scOfficialSettings(s)}
+      <div class="set-divider"></div>
+      <div class="g-label">Volume normalization</div>
+      <p>SoundCloud uploads range from very quiet to very loud. Tempo measures each track the first time it plays and evens them out to the same loudness Spotify uses. Pick the level that matches Spotify's <b>Settings → Playback → Volume level</b>; Normal is Spotify's default.</p>
+      <div class="seg" role="radiogroup" aria-label="SoundCloud volume normalization">${[['off', 'Off'], ['quiet', 'Quiet'], ['normal', 'Normal'], ['loud', 'Loud']]
+        .map(([v, l]) => `<label><input type="radio" name="sc-norm" value="${v}" ${(s.soundcloudLoudness || 'normal') === v ? 'checked' : ''}/><span>${l}</span></label>`).join('')}</div>
     </div>
 
     <div class="card">
@@ -670,6 +675,7 @@ $('#view-body').addEventListener('change', guard(async (e) => {
   if (id === 'bitperfect') await saveSettings({ bitPerfect: e.target.checked });
   if (e.target.name === 'sp-playback') await setSpotifyPlayback(e.target.value);
   if (e.target.name === 'sc-mode') await setSoundcloudMode(e.target.value);
+  if (e.target.name === 'sc-norm') await saveSettings({ soundcloudLoudness: e.target.value });
   if (id === 'relay-admin') await saveSettings({ relayAdminKey: e.target.value.trim() });
   if (id === 'g-set-name') await saveSettings({ groupName: e.target.value.trim() });
   if (id === 'g-set-relay') await saveSettings({ relayUrl: e.target.value.trim().replace(/\/+$/, '') });

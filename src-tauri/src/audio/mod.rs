@@ -2,6 +2,7 @@
 //! (rubato — only when the device can't run at the file's rate) and feeds the output device through a
 //! lock-free ring buffer. The UI gets `player://status` events and a `player://ended` event.
 pub mod decoder;
+pub mod loudness;
 #[cfg(target_os = "macos")]
 mod mac_rate;
 pub mod output;
@@ -22,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
+#[derive(Clone)]
 pub enum Source {
     File(PathBuf),
     Memory { data: Vec<u8>, ext: String },
@@ -66,7 +68,19 @@ pub struct Status {
 
 #[allow(dead_code)] // `gen` is carried for debugging; loads are matched by track id
 enum Cmd {
-    Load { gen: u64, track_id: String, source: Source, label: String, reply: mpsc::Sender<Result<(), String>> },
+    Load {
+        gen: u64,
+        track_id: String,
+        source: Source,
+        label: String,
+        /// Normalize this track's loudness; the key identifies it in the measurement cache.
+        loudness_key: Option<String>,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    /// A background loudness measurement finished.
+    Measured { key: String, m: loudness::Measurement },
+    /// Target loudness in LUFS, or None to turn normalization off.
+    LoudnessTarget(Option<f64>),
     Pause,
     Resume,
     Stop,
@@ -82,13 +96,27 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(app: AppHandle, device: Option<String>, bit_perfect: bool, volume: f32) -> Self {
+    pub fn new(
+        app: AppHandle,
+        device: Option<String>,
+        bit_perfect: bool,
+        volume: f32,
+        loudness_target: Option<f64>,
+        loudness_cache: PathBuf,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(Mutex::new(Status { state: "idle".into(), volume, ..Default::default() }));
         let st = status.clone();
+        let tx2 = tx.clone();
         std::thread::Builder::new()
             .name("audio-engine".into())
-            .spawn(move || EngineThread::new(app, st, device, bit_perfect, volume).run(rx))
+            .spawn(move || {
+                let mut t = EngineThread::new(app, st, device, bit_perfect, volume);
+                t.tx = Some(tx2);
+                t.loudness_target = loudness_target;
+                t.loudness = Some(loudness::Cache::open(loudness_cache));
+                t.run(rx)
+            })
             .expect("spawn audio thread");
         Self { tx: Mutex::new(tx), status, gen: AtomicU64::new(0) }
     }
@@ -113,12 +141,19 @@ impl Engine {
         self.gen.load(Ordering::SeqCst) == gen
     }
 
-    pub fn load(&self, gen: u64, track_id: String, source: Source, label: String) -> Result<(), String> {
+    pub fn load(
+        &self,
+        gen: u64,
+        track_id: String,
+        source: Source,
+        label: String,
+        loudness_key: Option<String>,
+    ) -> Result<(), String> {
         if !self.is_current(gen) {
             return Ok(());
         }
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::Load { gen, track_id, source, label, reply });
+        self.send(Cmd::Load { gen, track_id, source, label, loudness_key, reply });
         rx.recv_timeout(Duration::from_secs(15)).map_err(|_| "Audio engine didn't respond".to_string())?
     }
 
@@ -141,6 +176,9 @@ impl Engine {
     pub fn set_output(&self, device: Option<String>, bit_perfect: bool) {
         self.send(Cmd::Output { device, bit_perfect })
     }
+    pub fn set_loudness_target(&self, lufs: Option<f64>) {
+        self.send(Cmd::LoudnessTarget(lufs))
+    }
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
     }
@@ -157,6 +195,7 @@ struct Session {
     base: f64,
     paused: bool,
     label: String,
+    norm: loudness::Norm,
 }
 
 struct EngineThread {
@@ -171,6 +210,10 @@ struct EngineThread {
     /// When `idle_out` was parked; an exclusive device is let go soon after so other apps can play.
     idle_since: Option<Instant>,
     last_emit: Instant,
+    /// For background loudness measurements to report back.
+    tx: Option<mpsc::Sender<Cmd>>,
+    loudness_target: Option<f64>,
+    loudness: Option<loudness::Cache>,
 }
 
 /// Exclusive ("bit-perfect") output only makes sense for lossless audio. Lossy streams (SoundCloud,
@@ -195,6 +238,9 @@ impl EngineThread {
             idle_out: None,
             idle_since: None,
             last_emit: Instant::now(),
+            tx: None,
+            loudness_target: None,
+            loudness: None,
         }
     }
 
@@ -226,8 +272,8 @@ impl EngineThread {
 
     fn handle(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Load { gen: _, track_id, source, label, reply } => {
-                let r = self.load(track_id, source, label);
+            Cmd::Load { gen: _, track_id, source, label, loudness_key, reply } => {
+                let r = self.load(track_id, source, label, loudness_key);
                 if let Err(e) = &r {
                     let mut s = self.status.lock().unwrap();
                     s.state = "error".into();
@@ -288,6 +334,26 @@ impl EngineThread {
                 self.status.lock().unwrap().volume = v;
                 self.publish(true);
             }
+            Cmd::Measured { key, m } => {
+                if let Some(c) = &mut self.loudness {
+                    c.put(key.clone(), m);
+                }
+                let target = self.loudness_target;
+                if let Some(s) = &mut self.session {
+                    if s.norm.key.as_deref() == Some(key.as_str()) {
+                        s.norm.measured = Some(m);
+                        s.norm.estimate = false;
+                        s.norm.retarget(target);
+                    }
+                }
+                self.mark_if_normalized();
+            }
+            Cmd::LoudnessTarget(t) => {
+                self.loudness_target = t;
+                if let Some(s) = &mut self.session {
+                    s.norm.retarget(t);
+                }
+            }
             Cmd::Output { device, bit_perfect } => {
                 self.device = device;
                 self.bit_perfect = bit_perfect;
@@ -297,10 +363,18 @@ impl EngineThread {
                     let pos = s.base + s.out.shared.played_frames.load(Ordering::Relaxed) as f64 / s.out.rate as f64;
                     let paused = s.paused;
                     let (id, label) = (s.track_id.clone(), s.label.clone());
+                    let mut norm = s.norm;
                     let dec = s.dec;
                     drop(s.out);
-                    if let Err(e) = self.start(id, dec, label, pos, paused) {
-                        self.status.lock().unwrap().error = Some(e);
+                    match self.start(id, dec, label, pos, paused) {
+                        Ok(()) => {
+                            norm.current = norm.target; // the new device starts at the settled level
+                            if let Some(s) = &mut self.session {
+                                s.norm = norm;
+                            }
+                            self.mark_if_normalized();
+                        }
+                        Err(e) => self.status.lock().unwrap().error = Some(e),
                     }
                 }
                 self.publish(true);
@@ -308,9 +382,43 @@ impl EngineThread {
         }
     }
 
-    fn load(&mut self, track_id: String, source: Source, label: String) -> Result<(), String> {
+    fn load(&mut self, track_id: String, source: Source, label: String, key: Option<String>) -> Result<(), String> {
+        let target = self.loudness_target;
+        let key = key.filter(|_| target.is_some());
+        let mut norm = loudness::Norm { key: key.clone(), ..Default::default() };
+        if let Some(k) = &key {
+            norm.measured = self.loudness.as_ref().and_then(|c| c.get(k));
+            if norm.measured.is_none() {
+                // First play: measure the opening seconds now (a few tens of milliseconds) so the
+                // track starts at a sensible level, and the whole track in the background.
+                norm.measured = loudness::measure(source.clone(), Some(loudness::QUICK_SECS));
+                norm.estimate = true;
+                if let Some(tx) = self.tx.clone() {
+                    let k = k.clone();
+                    loudness::measure_in_background(source.clone(), move |m| {
+                        let _ = tx.send(Cmd::Measured { key: k, m });
+                    });
+                }
+            }
+            norm.retarget(target);
+            norm.current = norm.target;
+        }
         let dec = Decoder::open(source)?;
-        self.start(track_id, dec, label, 0.0, false)
+        self.start(track_id, dec, label, 0.0, false)?;
+        if let Some(s) = &mut self.session {
+            s.norm = norm;
+        }
+        self.mark_if_normalized();
+        Ok(())
+    }
+
+    /// Normalized audio isn't the file's original samples, so it isn't shown as bit-perfect.
+    fn mark_if_normalized(&mut self) {
+        if self.session.as_ref().is_some_and(|s| !s.norm.is_unity()) {
+            if let Some(o) = &mut self.status.lock().unwrap().output {
+                o.bit_perfect = false;
+            }
+        }
     }
 
     fn start(
@@ -369,8 +477,19 @@ impl EngineThread {
             s.label = Some(label.clone());
             s.error = None;
         }
-        self.session =
-            Some(Session { track_id, dec, out, rs, pending: vec![], pos: 0, eof: false, base, paused, label });
+        self.session = Some(Session {
+            track_id,
+            dec,
+            out,
+            rs,
+            pending: vec![],
+            pos: 0,
+            eof: false,
+            base,
+            paused,
+            label,
+            norm: loudness::Norm::default(),
+        });
         Ok(())
     }
 
@@ -443,7 +562,11 @@ impl EngineThread {
                 break;
             }
             if let Ok(chunk) = s.out.producer.write_chunk_uninit(n) {
-                chunk.fill_from_iter(s.pending[s.pos..s.pos + n].iter().copied());
+                let src = &mut s.pending[s.pos..s.pos + n];
+                if !s.norm.is_unity() {
+                    s.norm.apply(src, ch_out, s.out.rate);
+                }
+                chunk.fill_from_iter(src.iter().copied());
             }
             s.pos += n;
         }
