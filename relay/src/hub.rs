@@ -20,6 +20,8 @@ pub const EMPTY_GRACE: Duration = Duration::from_secs(10 * 60);
 pub const BURST: u32 = 50;
 /// Song suggestions one listener may send per minute (each makes the host's Tempo search).
 pub const SUGGESTS_PER_MINUTE: u32 = 10;
+/// Skip / back / seek requests one listener may send per minute (when the host allows them).
+pub const CONTROLS_PER_MINUTE: u32 = 30;
 
 /// Counts events in a fixed time window.
 struct Window {
@@ -77,6 +79,7 @@ struct Member {
     out: Box<dyn Outbox>,
     burst: Window,
     suggests: Window,
+    controls: Window,
 }
 
 struct Room {
@@ -236,6 +239,7 @@ impl Hub {
             out,
             burst: Window::new(Duration::from_secs(10), BURST),
             suggests: Window::new(Duration::from_secs(60), SUGGESTS_PER_MINUTE),
+            controls: Window::new(Duration::from_secs(60), CONTROLS_PER_MINUTE),
         });
         room.empty_since = None;
         if req.role == Role::Host {
@@ -289,6 +293,12 @@ impl Hub {
             );
             return;
         }
+        if kind == "control" && !me.controls.allow() {
+            me.out.push(
+                json!({ "t": "warn", "code": "slow-down", "message": "That's a lot of skipping. Give it a minute." }).to_string(),
+            );
+            return;
+        }
         let (role, my_id, my_name) = (me.role, me.id.clone(), me.name.clone());
 
         if kind == "ping" {
@@ -325,6 +335,8 @@ impl Hub {
                 }
             }
             (Role::Guest, "suggest") => room.send_role(Role::Host, &stamped),
+            // Skip / back / seek: the host decides whether to honour it.
+            (Role::Guest, "control") => room.send_role(Role::Host, &stamped),
             (Role::Guest, "sync") => {
                 // A guest asking for the latest state, e.g. after a hiccup
                 if let (Some(s), Some(me)) = (&room.last_state, room.members.iter().find(|m| m.conn == conn)) {
@@ -508,6 +520,30 @@ mod tests {
         hub.message("ROOM42", hc2, r#"{"t":"end"}"#);
         assert!(g.kinds().contains(&"end".to_string()));
         assert!(hub.room_info("ROOM42").is_none());
+    }
+
+    #[test]
+    fn control_requests_reach_only_the_host_and_are_rate_limited() {
+        let hub = Hub::new();
+        let host = Inbox::default();
+        let g = Inbox::default();
+        let other = Inbox::default();
+        let hc = hub.join(req("ROOM42", Role::Host, "h", SECRET), Box::new(host.clone())).unwrap();
+        let gc = hub.join(req("ROOM42", Role::Guest, "g", ""), Box::new(g.clone())).unwrap();
+        hub.join(req("ROOM42", Role::Guest, "o", ""), Box::new(other.clone())).unwrap();
+        host.clear();
+        hub.message("ROOM42", gc, r#"{"t":"control","action":"next","trackId":"sp:1"}"#);
+        let c = host.last("control").expect("host gets it");
+        assert_eq!(c["action"], "next");
+        assert!(c.contains_key("from"));
+        assert!(other.last("control").is_none(), "other listeners don't");
+        hub.message("ROOM42", hc, r#"{"t":"control","action":"next"}"#); // routed nowhere
+        for _ in 0..(CONTROLS_PER_MINUTE + 5) {
+            hub.message("ROOM42", gc, r#"{"t":"control","action":"seek","pos":10}"#);
+        }
+        let got = host.kinds().iter().filter(|k| *k == "control").count() as u32;
+        assert_eq!(got, CONTROLS_PER_MINUTE);
+        assert!(g.kinds().contains(&"warn".to_string()));
     }
 
     #[test]

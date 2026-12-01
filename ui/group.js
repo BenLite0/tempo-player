@@ -125,6 +125,7 @@ export class Group extends EventTarget {
     this.playingAs = null;
     this._resolving = false;
     this.allowSuggestions = true;
+    this.allowControl = false;
     this.relaySoundcloud = false; // the relay can serve SoundCloud to session members
     this._samples = [];
     this.offset = 0; // relay clock - local clock (ms)
@@ -146,7 +147,7 @@ export class Group extends EventTarget {
   }
 
   // ---------------------------------------------------------------- lifecycle
-  start({ relay, name, allowSuggestions = true }) {
+  start({ relay, name, allowSuggestions = true, allowControl = false }) {
     if (this.role) this.leave();
     this.role = 'host';
     this.relay = normalizeRelay(relay);
@@ -154,6 +155,7 @@ export class Group extends EventTarget {
     this.secret = randomHex(16);
     this.name = name;
     this.allowSuggestions = allowSuggestions;
+    this.allowControl = allowControl;
     this._connect();
   }
 
@@ -196,6 +198,28 @@ export class Group extends EventTarget {
   setAllowSuggestions(on) {
     this.allowSuggestions = on;
     if (this.role === 'host') this._sendMeta();
+  }
+
+  setAllowControl(on) {
+    this.allowControl = on;
+    if (this.role === 'host') this._sendMeta();
+  }
+
+  /** Whether this listener may skip / go back / seek the session. */
+  get canControl() {
+    return this.role === 'guest' && this.hostMeta.allowControl === true && !!this.latest?.track;
+  }
+
+  /**
+   * Listener: ask the host to skip ('next'), go back ('prev') or jump to `pos` seconds ('seek').
+   * The request names the song it's about, so two people pressing skip at once skip one song.
+   */
+  control(action, pos) {
+    if (!this.canControl || !['next', 'prev', 'seek'].includes(action)) return false;
+    const msg = { t: 'control', action, trackId: this.latest.track.id };
+    if (action === 'seek') msg.pos = Math.max(0, +pos || 0);
+    this._send(msg);
+    return true;
   }
 
   // ---------------------------------------------------------------- socket
@@ -335,6 +359,7 @@ export class Group extends EventTarget {
       case 'meta':
         this.hostMeta = {
           allowSuggestions: m.allowSuggestions !== false,
+          allowControl: m.allowControl === true,
           spotifyClientId: /^[0-9a-f]{32}$/i.test(m.spotifyClientId) ? m.spotifyClientId : ''
         };
         this.hostName = str(m.hostName, 40) || str(m.from?.name, 40) || 'Host';
@@ -359,6 +384,20 @@ export class Group extends EventTarget {
         if (track) this.dispatchEvent(new CustomEvent('suggest', { detail: { track, from: { name: str(m.from?.name, 40) || 'A listener' } } }));
         return;
       }
+      case 'control': {
+        if (this.role !== 'host' || !this.allowControl) return;
+        const action = ['next', 'prev', 'seek'].includes(m.action) ? m.action : null;
+        const pos = Number.isFinite(+m.pos) ? Math.max(0, +m.pos) : null;
+        if (!action || (action === 'seek' && pos === null)) return;
+        // Ignore requests about a song that's no longer playing (someone else already skipped).
+        // (Compared the way listeners see the song: their copy went through cleanShared.)
+        if (cleanShared(shareTrack(this.player.current))?.id !== str(m.trackId, 120)) return;
+        this.dispatchEvent(new CustomEvent('control', { detail: { action, pos, from: { name: str(m.from?.name, 40) || 'A listener' } } }));
+        return;
+      }
+      case 'notice':
+        if (this.role === 'guest' && typeof m.text === 'string') this.dispatchEvent(new CustomEvent('notice', { detail: str(m.text, 200) }));
+        return;
       case 'chat':
       case 'react':
         this.dispatchEvent(new CustomEvent(m.t, { detail: m }));
@@ -394,11 +433,17 @@ export class Group extends EventTarget {
   }
 
   // ---------------------------------------------------------------- host
+  /** Tells listeners something happened (e.g. who skipped). */
+  notice(text) {
+    if (this.role === 'host') this._send({ t: 'notice', text: String(text).slice(0, 200) });
+  }
+
   _sendMeta() {
     this._send({
       t: 'meta',
       hostName: this.name || 'Host',
       allowSuggestions: this.allowSuggestions,
+      allowControl: this.allowControl,
       spotifyClientId: this.hostSpotifyClientId || ''
     });
   }

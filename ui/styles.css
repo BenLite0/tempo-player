@@ -208,6 +208,18 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .np-artist { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np-badges { display: flex; gap: 6px; margin-top: 4px; min-height: 20px; }
 .np-like, .np-mix { flex: none; }
+.ctl-off { opacity: .4; }
+.q-item.movable { cursor: grab; touch-action: none; }
+.q-grip { width: 14px; flex: none; color: var(--faint); opacity: 0; transition: opacity .12s; display: grid; place-items: center; margin-right: -4px; }
+.q-grip svg { width: 14px; height: 14px; fill: currentColor; }
+.q-item.movable:hover .q-grip { opacity: 1; }
+.queue-list.reordering { user-select: none; cursor: grabbing; }
+.queue-list.reordering .q-item { cursor: grabbing; }
+.q-item.dragging { position: relative; z-index: 3; background: var(--panel-2, var(--bg-3)); box-shadow: 0 10px 24px rgba(0,0,0,.45); opacity: .95; }
+.q-item.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.q-item.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+.q-hint { float: right; text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--faint); }
+input.ctl-off { pointer-events: none; }
 .np-mix { margin-left: auto; }
 .np-mix svg { width: 20px; height: 20px; }
 .np-like svg { width: 20px; height: 20px; }
@@ -336,8 +348,8 @@ input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
 .group-body .toggle { margin: 14px 0 6px; }
 
 /* A guest follows the host: their own transport is read-only. */
-body.guest #btn-prev, body.guest #btn-next, body.guest #btn-shuffle, body.guest #btn-repeat,
-body.guest #btn-play, body.guest #seek { opacity: .35; pointer-events: none; }
+body.guest #btn-shuffle, body.guest #btn-repeat, body.guest #btn-play { opacity: .35; pointer-events: none; }
+/* Skip / back / seek: dimmed unless the host lets listeners use them (still clickable, to say why). */
 
 /* ---------- Spotify setup guide ---------- */
 .modal.wide { width: 540px; }

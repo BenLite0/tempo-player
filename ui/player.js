@@ -2,6 +2,26 @@
 //  - 'engine'  : Tempo's Rust audio engine (local files + SoundCloud), bit-perfect where possible
 //  - 'spotify' : Spotify Connect remote control (lossless is decided by the Spotify app/device)
 import { api, listen } from './api.js';
+import { IN_APP_NAME } from './spotify-sdk.js';
+
+/**
+ * The Spotify Connect device to play on in "Use the Spotify app" mode: the one picked in the
+ * device menu if it's there, otherwise the Spotify app on a computer (preferring the active one).
+ * Tempo's own in-app player is skipped: Spotify keeps listing it for a while after it's turned
+ * off, and it often still counts as "active", which used to send songs to a player that was gone.
+ */
+export function pickSpotifyDevice(devices, preferredId) {
+  const usable = (devices || []).filter((d) => d.id && !d.restricted && !isInAppDevice(d));
+  return (
+    usable.find((d) => d.id === preferredId) ||
+    usable.find((d) => d.active && d.type === 'Computer') ||
+    usable.find((d) => d.type === 'Computer') ||
+    usable.find((d) => d.active) ||
+    usable[0] ||
+    null
+  );
+}
+const isInAppDevice = (d) => d.name === IN_APP_NAME || d.name === 'Tempo'; // 'Tempo': older versions
 
 export class Player extends EventTarget {
   constructor() {
@@ -145,6 +165,17 @@ export class Player extends EventTarget {
     if (i === this.index) return;
     this.queue.splice(i, 1);
     if (i < this.index) this.index--;
+    this._emit('queue');
+  }
+  /** Moves a queued song from one position to another (the playing song stays playing). */
+  move(from, to) {
+    const n = this.queue.length;
+    if (this.locked || from === to || from < 0 || to < 0 || from >= n || to >= n) return;
+    const [t] = this.queue.splice(from, 1);
+    this.queue.splice(to, 0, t);
+    if (from === this.index) this.index = to;
+    else if (from < this.index && to >= this.index) this.index--;
+    else if (from > this.index && to <= this.index) this.index++;
     this._emit('queue');
   }
   clearUpcoming() {
@@ -336,9 +367,17 @@ export class Player extends EventTarget {
       if (!id) throw new Error(this.inApp.error || 'Spotify’s in-app player isn’t available.');
       return { id, name: 'Tempo (in-app)' };
     }
-    const devices = await api.spotify.devices();
-    const dev = devices.find((d) => d.id === this.spotifyDeviceId) || devices.find((d) => d.active) || devices[0];
-    if (!dev) throw new Error('No Spotify device found. Open the Spotify app (Audio quality → Lossless), or switch Settings → Spotify playback to “Play inside Tempo”.');
+    let dev = pickSpotifyDevice(await api.spotify.devices(), this.spotifyDeviceId);
+    if (!dev && Date.now() - (this._launchedSpotify || 0) > 60_000) {
+      // Start the Spotify app and wait for it to show up as a device.
+      this._launchedSpotify = Date.now();
+      await api.openUrl('spotify:').catch(() => {});
+      for (let i = 0; i < 12 && !dev; i++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        dev = pickSpotifyDevice(await api.spotify.devices().catch(() => []), this.spotifyDeviceId);
+      }
+    }
+    if (!dev) throw new Error('No Spotify app found. Open the Spotify app on this computer (Settings → Audio quality → Lossless), or switch Settings → Spotify playback to “Play inside Tempo”.');
     return dev;
   }
 

@@ -23,6 +23,8 @@ pub struct Settings {
     pub relay_url: String,
     /// Whether people listening along may add songs to the host's queue.
     pub group_allow_suggestions: bool,
+    /// Listeners may skip, go back and seek (when hosting).
+    pub group_allow_control: bool,
     /// "app": Spotify plays in the Spotify app (or another Connect device), lossless capable.
     /// "tempo": Spotify plays inside Tempo through the Web Playback SDK (no Spotify app needed).
     pub spotify_playback: String,
@@ -59,6 +61,7 @@ impl Default for Settings {
             group_name: String::new(),
             relay_url: String::new(),
             group_allow_suggestions: true,
+            group_allow_control: false,
             spotify_playback: "app".into(),
             nav_collapsed: vec![],
             soundcloud_relay_url: String::new(),

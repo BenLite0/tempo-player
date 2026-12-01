@@ -22,6 +22,9 @@ function loadSdk() {
   return sdkLoad;
 }
 
+/** The name Spotify shows for Tempo's in-app player (Spotify Connect device list). */
+export const IN_APP_NAME = 'Tempo Player (in-app)';
+
 export class InAppSpotify extends EventTarget {
   constructor() {
     super();
@@ -41,7 +44,7 @@ export class InAppSpotify extends EventTarget {
       return this._fail(e.message);
     }
     const player = new window.Spotify.Player({
-      name: 'Tempo',
+      name: IN_APP_NAME,
       volume,
       getOAuthToken: (cb) => api.spotify.token().then(cb, (e) => this._fail(e.message))
     });

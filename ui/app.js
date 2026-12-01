@@ -1,5 +1,5 @@
 import { api, listen, coverUrl } from './api.js';
-import { Player } from './player.js';
+import { Player, pickSpotifyDevice } from './player.js';
 import { Group, parseInvite } from './group.js';
 import { InAppSpotify } from './spotify-sdk.js';
 
@@ -27,6 +27,7 @@ const I = {
   disc: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Zm0 1.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15Zm0 5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z"/></svg>',
   heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-9.3-9.2C1.5 7.6 3.6 4.5 6.8 4.5c2 0 3.4 1.1 4.2 2.4.8-1.3 2.2-2.4 4.2-2.4 3.2 0 5.3 3.1 4.1 6.3C19.5 15.4 12 20 12 20Z"/></svg>',
   list: '<svg viewBox="0 0 24 24"><path d="M4 6h16v1.5H4V6Zm0 5h16v1.5H4V11Zm0 5h10v1.5H4V16Z"/></svg>',
+  grip: '<svg viewBox="0 0 24 24"><path d="M9 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm0 6.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm-1.5 8a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM18 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0ZM16.5 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM18 18.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z"/></svg>',
   clock: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Zm0 1.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15Zm-.75 2.5h1.5v4.7l3.4 2-.75 1.3-4.15-2.45V7Z"/></svg>',
   wave: '<svg viewBox="0 0 24 24"><path d="M3 11h2v2H3v-2Zm4-3h2v8H7V8Zm4-4h2v16h-2V4Zm4 4h2v8h-2V8Zm4 3h2v2h-2v-2Z"/></svg>',
   upload: '<svg viewBox="0 0 24 24"><path d="M12 3l5 5h-3.5v6h-3V8H7l5-5Zm-7 13h2v3h10v-3h2v5H5v-5Z"/></svg>',
@@ -857,8 +858,8 @@ let seeking = false;
 const setRange = (el, v, max) => el.style.setProperty('--p', `${max ? (v / max) * 100 : 0}%`);
 
 playBtn.onclick = () => player.toggle();
-$('#btn-next').onclick = () => player.next();
-$('#btn-prev').onclick = () => player.prev();
+$('#btn-next').onclick = () => (listenerControl('next') ? undefined : player.next());
+$('#btn-prev').onclick = () => (listenerControl('prev') ? undefined : player.prev());
 $('#btn-shuffle').onclick = () => player.toggleShuffle();
 $('#btn-repeat').onclick = () => player.cycleRepeat();
 $('#btn-queue').onclick = () => {
@@ -875,8 +876,13 @@ seek.addEventListener('input', () => {
   setRange(seek, seek.value, 1000);
 });
 seek.addEventListener('change', () => {
-  player.seek((seek.value / 1000) * player.duration);
+  const frac = seek.value / 1000;
   seeking = false;
+  // A listener's seek is a request in the host's timeline (the host's copy may be a bit longer or
+  // shorter than the matched song playing here).
+  const hostDur = (group.latest?.track?.durationMs || 0) / 1000 || player.duration;
+  if (listenerControl('seek', frac * hostDur)) return;
+  player.seek(frac * player.duration);
 });
 vol.addEventListener('input', () => {
   player.setVolume(vol.value / 100);
@@ -946,10 +952,18 @@ function renderNowPlaying() {
   playBtn.classList.toggle('busy', player.loading);
 }
 
+let queueDrag = null; // a queue row being dragged (see "drag to reorder" below)
+let queueDragJustEnded = false;
 function renderQueue() {
   if ($('#queue-panel').hidden) return;
+  if (queueDrag) return void (queueDrag.stale = true); // redraw once the drag ends
+  const guest = group.role === 'guest';
+  $('#queue-title').textContent = guest ? `${group.hostName || 'Host'}'s queue` : 'Queue';
+  $('#queue-clear').hidden = guest;
+  if (guest) return renderSessionQueue();
   const q = player.queue;
-  const item = (t, i) => `<div class="q-item${i === player.index ? ' current' : ''}" data-q="${i}">
+  const item = (t, i) => `<div class="q-item${i === player.index ? ' current' : ' movable'}" data-q="${i}">
+      ${i === player.index ? '' : `<span class="q-grip" aria-hidden="true">${I.grip}</span>`}
       <div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
       <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${t.autoplay ? '<span class="q-auto">Autoplay</span> ' : ''}${esc(t.artist)}</div></div>
       ${i === player.index ? '' : `<button class="icon-btn" data-qrm="${i}" title="Remove">${I.trash}</button>`}
@@ -960,19 +974,105 @@ function renderQueue() {
   const upcoming = q.slice(player.index + 1, player.index + 1 + SHOW);
   $('#queue-list').innerHTML =
     (player.current ? `<div class="q-label">Now playing</div>${item(player.current, player.index)}` : '<div class="empty" style="padding:30px 10px"><p>Queue is empty</p></div>') +
-    (upcoming.length ? `<div class="q-label">Up next${rest > 0 ? ` · ${rest}` : ''}</div>${upcoming.map((t, k) => item(t, player.index + 1 + k)).join('')}` : '') +
+    (upcoming.length ? `<div class="q-label">Up next${rest > 0 ? ` · ${rest}` : ''}<span class="q-hint">Drag to reorder</span></div>${upcoming.map((t, k) => item(t, player.index + 1 + k)).join('')}` : '') +
     (rest > SHOW ? `<p class="g-note" style="text-align:center">…and ${rest - SHOW} more</p>` : '') +
     (state.settings?.autoplay && !player.locked && player.current ? `<p class="g-note" style="text-align:center">Autoplay is on: similar songs follow when the queue ends.</p>` : '');
 }
+
+/** A listener sees the session's queue: what the host is playing and what's coming up. */
+function renderSessionQueue() {
+  const m = group.latest;
+  const row = (t, cur) => `<div class="q-item${cur ? ' current' : ''}">
+      <div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
+      <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}</div></div>
+    </div>`;
+  const up = m?.upcoming || [];
+  const host = esc(group.hostName || 'the host');
+  $('#queue-list').innerHTML =
+    (m?.track ? `<div class="q-label">Now playing</div>${row(m.track, true)}` : '<div class="empty" style="padding:30px 10px"><p>Nothing playing in the session yet</p></div>') +
+    (up.length ? `<div class="q-label">Up next</div>${up.map((t) => row(t, false)).join('')}` : '') +
+    (up.length >= 25 ? `<p class="g-note" style="text-align:center">Showing the next 25.</p>` : '') +
+    `<p class="g-note" style="text-align:center">${host} manages the queue${group.hostMeta.allowSuggestions !== false ? `. Press ${I.queue} on any song to add it.` : '.'}</p>`;
+}
+group.addEventListener('change', () => {
+  if (group.role === 'guest' || $('#queue-title').textContent !== 'Queue') renderQueue();
+});
+
 $('#queue-list').addEventListener('click', (e) => {
+  if (queueDragJustEnded) return;
   const rm = e.target.closest('[data-qrm]');
   if (rm) return player.removeAt(+rm.dataset.qrm);
 });
 $('#queue-list').addEventListener('dblclick', (e) => {
+  if (group.role === 'guest') return;
   const it = e.target.closest('[data-q]');
   if (it) player.playAt(+it.dataset.q);
 });
 $('#queue-clear').onclick = () => player.clearUpcoming();
+
+// ---------------------------------------------------------------- drag to reorder the queue
+// Pointer events rather than HTML drag-and-drop: the desktop shell intercepts native drags (for
+// dropping music files on the window), and this also works the same on every platform.
+const qList = $('#queue-list');
+
+qList.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || e.target.closest('button')) return;
+  const it = e.target.closest('.q-item.movable');
+  if (!it || group.role === 'guest') return;
+  queueDrag = { el: it, from: +it.dataset.q, id: e.pointerId, y0: e.clientY, active: false, to: null, stale: false };
+});
+
+qList.addEventListener('pointermove', (e) => {
+  const d = queueDrag;
+  if (!d || e.pointerId !== d.id) return;
+  if (!d.active) {
+    if (Math.abs(e.clientY - d.y0) < 5) return;
+    d.active = true;
+    qList.setPointerCapture(e.pointerId);
+    d.el.classList.add('dragging');
+    qList.classList.add('reordering');
+  }
+  e.preventDefault();
+  d.el.style.transform = `translateY(${e.clientY - d.y0}px)`;
+  // Where it would land: before the first upcoming row whose middle is below the pointer.
+  const rows = [...qList.querySelectorAll('.q-item.movable')].filter((r) => r !== d.el);
+  let before = null;
+  for (const r of rows) {
+    const b = r.getBoundingClientRect();
+    if (e.clientY < b.top + b.height / 2) {
+      before = r;
+      break;
+    }
+  }
+  qList.querySelectorAll('.drop-before, .drop-after').forEach((r) => r.classList.remove('drop-before', 'drop-after'));
+  if (before) before.classList.add('drop-before');
+  else if (rows.length) rows[rows.length - 1].classList.add('drop-after');
+  // Index it would take in the queue after being removed from its old spot.
+  const target = before ? +before.dataset.q : (rows.length ? +rows[rows.length - 1].dataset.q + 1 : d.from);
+  d.to = target > d.from ? target - 1 : target;
+  // Scroll when dragging near the panel's edges.
+  const box = qList.getBoundingClientRect();
+  if (e.clientY < box.top + 30) qList.scrollTop -= 12;
+  else if (e.clientY > box.bottom - 30) qList.scrollTop += 12;
+});
+
+function endQueueDrag(e, apply) {
+  const d = queueDrag;
+  if (!d || (e && e.pointerId !== d.id)) return;
+  queueDrag = null;
+  if (!d.active) return;
+  queueDragJustEnded = true;
+  setTimeout(() => (queueDragJustEnded = false), 0);
+  qList.classList.remove('reordering');
+  if (apply && d.to != null && d.to !== d.from) player.move(d.from, d.to);
+  else renderQueue();
+  if (d.stale) renderQueue();
+}
+qList.addEventListener('pointerup', (e) => endQueueDrag(e, true));
+qList.addEventListener('pointercancel', (e) => endQueueDrag(e, false));
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && queueDrag?.active) endQueueDrag(null, false);
+});
 
 // ---------------------------------------------------------------- output popover
 const pop = $('#output-pop');
@@ -986,6 +1086,9 @@ $('#btn-output').onclick = guard(async (e) => {
     api.engine.devices().catch(() => []),
     state.sp.connected ? api.spotify.devices().catch(() => []) : Promise.resolve(null)
   ]);
+  // In "Use the Spotify app" mode Tempo's own in-app player isn't a choice (it's off).
+  const spChoices = spDevices && player.spotifyMode !== 'tempo' ? spDevices.filter((d) => pickSpotifyDevice([d]) === d) : spDevices;
+  const spPicked = spChoices && pickSpotifyDevice(spChoices, player.spotifyDeviceId);
   const o = player.engineStatus?.output;
   pop.innerHTML = `
     <div class="pop-title">Output · your music & SoundCloud</div>
@@ -993,8 +1096,8 @@ $('#btn-output').onclick = guard(async (e) => {
     ${devices.map((d) => `<button class="pop-item${s.outputDevice === d.name ? ' selected' : ''}" data-out="${esc(d.name)}">${esc(d.name)}${d.isDefault ? '<small>default</small>' : ''}</button>`).join('')}
     <label class="pop-item toggle"><input type="checkbox" id="pop-bp" ${s.bitPerfect ? 'checked' : ''}/> Bit-perfect mode</label>
     ${o ? `<div class="pop-note">Now: ${esc(o.device)} · ${+(o.sampleRate / 1000).toFixed(1)} kHz · ${esc(o.format)} · ${esc(o.mode)}${o.resampled ? ' · resampled' : ''}</div>` : ''}
-    ${spDevices ? `<div class="pop-sep"></div><div class="pop-title">Spotify Connect device</div>
-      ${spDevices.length ? spDevices.map((d) => `<button class="pop-item${(player.spotifyDeviceId || '') === d.id || (!player.spotifyDeviceId && d.active) ? ' selected' : ''}" data-spdev="${esc(d.id)}">${esc(d.name)}<small>${esc(d.type)}</small></button>`).join('')
+    ${spChoices ? `<div class="pop-sep"></div><div class="pop-title">Spotify Connect device</div>
+      ${spChoices.length ? spChoices.map((d) => `<button class="pop-item${spPicked?.id === d.id ? ' selected' : ''}" data-spdev="${esc(d.id)}">${esc(d.name)}<small>${esc(d.type)}</small></button>`).join('')
         : '<div class="pop-note">No devices. Open the Spotify app on this computer.</div>'}
       <button class="pop-item" data-spopen>Open Spotify app</button>
       <div class="pop-note">For lossless: Spotify → Settings → Audio quality → Lossless.</div>` : ''}`;
@@ -1267,7 +1370,10 @@ function askText(title, { value = '', placeholder = '', ok = 'Save', note = '' }
       const input = card.querySelector('input');
       const submit = () => input.value.trim() && done(input.value.trim());
       card.querySelector('[data-ok]').onclick = submit;
-      input.onkeydown = (e) => e.key === 'Enter' && submit();
+      // (Returning false from an on-handler cancels the key, so no `&&` shorthand here.)
+      input.onkeydown = (e) => {
+        if (e.key === 'Enter') submit();
+      };
       setTimeout(() => (input.focus(), input.select()), 0);
     }
   );
@@ -1613,6 +1719,7 @@ function renderGroup() {
       <p class="g-note">Send this link to your friends. They'll need Tempo installed. Spotify songs play on each person's own Spotify (Premium). Your local files play from their library if they have the song, otherwise Tempo finds it on their Spotify or SoundCloud.</p>
       ${usingLocal ? `<p class="g-note warn">This link works for people on your network. For friends elsewhere, forward TCP port ${localRelay.port} on your router to this PC and swap the address for your public IP, or use a relay server.</p>` : ''}
       <label class="toggle"><input type="checkbox" id="g-allow" ${s.groupAllowSuggestions ? 'checked' : ''}/> Let listeners add songs to your queue</label>
+      <label class="toggle"><input type="checkbox" id="g-control" ${s.groupAllowControl ? 'checked' : ''}/> Let listeners skip, go back and seek</label>
       ${memberList()}
       <button class="btn danger g-wide" data-g="leave">End session</button>`;
     return;
@@ -1661,6 +1768,51 @@ group.addEventListener('change', () => {
 group.addEventListener('fatal', (e) => toast(e.detail, { error: true, ms: 7000 }));
 group.addEventListener('warn', (e) => toast(e.detail, { ms: 5000 }));
 group.addEventListener('ended', () => toast(`${group.hostName || 'The host'} ended the session`));
+// ---------------------------------------------------------------- shared playback control
+/**
+ * For listeners: send skip / back / seek to the host. Returns true if this click was a listener's
+ * (sent, or explained why it can't be), false if it's the local player's to handle.
+ */
+function listenerControl(action, pos) {
+  if (group.role !== 'guest') return false;
+  if (group.control(action, pos)) return true;
+  const host = group.hostName || 'The host';
+  toast(group.latest?.track ? `${host} is controlling playback. They can let listeners skip and seek in their session panel.` : 'Nothing is playing in this session yet.', { ms: 4000 });
+  return true;
+}
+
+function renderControlLock() {
+  const off = group.role === 'guest' && !group.canControl;
+  for (const el of [$('#btn-next'), $('#btn-prev'), seek]) el.classList.toggle('ctl-off', off);
+  const tip = off ? `${group.hostName || 'The host'} controls playback` : '';
+  $('#btn-next').title = tip || 'Next';
+  $('#btn-prev').title = tip || 'Previous';
+  seek.title = tip;
+}
+group.addEventListener('change', renderControlLock);
+
+group.addEventListener('control', (e) => {
+  const { action, pos, from } = e.detail;
+  if (!state.settings.groupAllowControl || !player.current) return;
+  const who = from?.name || 'A listener';
+  let note = '';
+  if (action === 'next') {
+    note = `${who} skipped`;
+    player.next();
+  } else if (action === 'prev') {
+    note = player.livePosition() > 3 ? `${who} restarted the song` : `${who} went back`;
+    player.prev();
+  } else if (action === 'seek') {
+    const to = player.duration ? Math.min(pos, Math.max(0, player.duration - 1)) : pos;
+    note = `${who} jumped to ${fmt(to)}`;
+    player.seek(to);
+  }
+  if (!note) return;
+  toast(note, { ms: 2200 });
+  group.notice(note);
+});
+group.addEventListener('notice', (e) => toast(e.detail, { ms: 2200 }));
+
 group.addEventListener('suggest', guard(async (e) => {
   const { track, from } = e.detail;
   if (!state.settings.groupAllowSuggestions || !track) return;
@@ -1694,6 +1846,10 @@ groupBody.addEventListener('change', guard(async (e) => {
     await saveSettings({ groupAllowSuggestions: e.target.checked });
     group.setAllowSuggestions(e.target.checked);
   }
+  if (e.target.id === 'g-control') {
+    await saveSettings({ groupAllowControl: e.target.checked });
+    group.setAllowControl(e.target.checked);
+  }
   if (e.target.id === 'g-name') await saveSettings({ groupName: e.target.value.trim() });
   if (e.target.id === 'g-relay') await saveSettings({ relayUrl: e.target.value.trim().replace(/\/+$/, '') });
 }));
@@ -1724,7 +1880,7 @@ groupBody.addEventListener('click', guard(async (e) => {
     }
     group.error = '';
     group.hostSpotifyClientId = state.settings.spotifyClientId || '';
-    group.start({ relay, name, allowSuggestions: state.settings.groupAllowSuggestions });
+    group.start({ relay, name, allowSuggestions: state.settings.groupAllowSuggestions, allowControl: !!state.settings.groupAllowControl });
   }
   if (what === 'join') {
     const text = $('#g-invite').value;
@@ -2064,8 +2220,8 @@ document.addEventListener('keydown', (e) => {
   if (e.code === 'Space') {
     e.preventDefault();
     player.toggle();
-  } else if (e.code === 'ArrowRight' && (e.ctrlKey || e.metaKey)) player.next();
-  else if (e.code === 'ArrowLeft' && (e.ctrlKey || e.metaKey)) player.prev();
+  } else if (e.code === 'ArrowRight' && (e.ctrlKey || e.metaKey)) $('#btn-next').click();
+  else if (e.code === 'ArrowLeft' && (e.ctrlKey || e.metaKey)) $('#btn-prev').click();
   else if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
     e.preventDefault();
     $('#search').focus();

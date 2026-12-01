@@ -69,6 +69,10 @@ With **∞** on (player bar, on by default), Tempo adds up to 20 similar songs w
 
 It skips songs you've recently played and is off while you're listening along to someone else (the host's queue decides).
 
+## The queue
+
+The queue button (bottom right) shows what's playing and what's next. Drag songs by their row to reorder them, the bin icon removes one, double-click plays one now, and **Clear** empties what's coming up. In Listen together, listeners see the session's queue here instead.
+
 ## Liking songs
 
 The **Add to mix** button next to the song in the player bar puts the playing song (from any source, your own files included) into a mix or a new one. The ♡ beside it saves the playing song to your account: **Liked Songs** for Spotify, your **likes** for SoundCloud. It fills in when the song is already liked; click again to remove it.
@@ -165,6 +169,9 @@ Website mode works with Listen together too: friends using it hear SoundCloud so
 
 Click the people icon in the player bar, then **Start session**, and send the invite link. Friends click it, Tempo opens, and they hear what you're playing at the same moment you do. You stay in control. They can add songs to your queue unless you turn that off.
 
+- **Letting listeners skip and seek.** Turn on **Let listeners skip, go back and seek** in the session panel. Listeners' ⏮ ⏭ and seek bar then work for everyone: the request goes to your Tempo, which does it, and everyone sees who did it ("Alex skipped"). Two people pressing skip at once skip one song. While it's off, those controls are dimmed for listeners. Play/pause and the queue stay yours. This needs the updated relay (see below).
+- **The queue.** Listeners' queue button shows the session's queue (what's playing and the next 25), the same as the session panel. You can drag songs in your queue to reorder them, and listeners see the new order right away.
+
 **How the sync works.** Everyone connects to a small *relay* server. You (the host) publish what's playing, whether it's paused, and the position, all stamped with the relay's clock. Each listener measures their offset from that clock (ping/pong, keeping the fastest round trip), works out where you are *right now*, starts the same song from that point, and keeps correcting drift. Local files and SoundCloud stay within about 0.35 s. Spotify, which is slower to control, stays within about 1.5 s.
 
 **What each listener plays.** Every listener plays on their own accounts. Nobody's audio is streamed to anyone else.
@@ -188,6 +195,8 @@ You have two options:
 1. Go to [Render](https://render.com) → **New → Blueprint**, and pick this repository. `render.yaml` sets everything up.
 2. When Render asks for `SOUNDCLOUD_CLIENT_ID` and `SOUNDCLOUD_CLIENT_SECRET`, paste your SoundCloud app's keys (or leave them empty for now and add them later under the service's **Environment** tab). The relay only lets people who are currently in a session use them, and only for search and playback.
 3. Copy the service URL (e.g. `https://tempo-relay.onrender.com`) into Tempo → **Settings → Listen together → Relay server**.
+
+**Updating the relay.** Render redeploys the relay by itself when `relay/` changes on GitHub. If yours doesn't, open the service on Render → **Manual Deploy → Deploy latest commit**. An older relay still works for everything except features newer than it (it ignores their messages).
 
 The free Render tier sleeps after 15 minutes of inactivity, so the first connection of the day takes about a minute. Any host that runs Docker also works: `docker build -t tempo-relay relay/ && docker run -p 8080:8080 tempo-relay` (put HTTPS in front of it). Invite links look like `https://your-relay/join/K7Q2MX`. That page opens Tempo through a `tempo://` link, or offers the download if your friend doesn't have it yet.
 
