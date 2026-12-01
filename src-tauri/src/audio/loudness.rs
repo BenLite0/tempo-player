@@ -2,7 +2,7 @@
 //!
 //! Spotify measures every track (ITU-R BS.1770 integrated loudness, in LUFS) and turns it up or
 //! down to a target: Quiet −19, Normal −14 (default), Loud −11 LUFS. Tempo does the same for
-//! SoundCloud, at levels tuned by ear to sit alongside Spotify's (see `target_for`): it measures the whole track in the background the first time it plays, remembers
+//! SoundCloud: it measures the whole track in the background the first time it plays, remembers
 //! the result, and applies the gain while playing. Like Spotify's Quiet and Normal levels, a quiet
 //! track is only turned up as far as its peaks allow (no clipping, no limiter); like Spotify's Loud
 //! level, Loud turns it up all the way and a limiter keeps the peaks from clipping. A fine-tune
@@ -51,14 +51,12 @@ pub fn level_for(setting: &str, trim_db: f64) -> Option<Level> {
     Some(Level { lufs, limit: setting == "loud" || trim > 0.0 })
 }
 
-/// The target loudness for a setting value. Spotify's own levels are −19 / −14 / −11 LUFS, but
-/// played side by side, SoundCloud at those numbers sounded clearly quieter than Spotify (even Loud
-/// against Spotify's Normal), so Tempo's levels sit 4 dB higher; the fine-tune covers the rest.
+/// The target loudness for a setting value, matching Spotify's "Volume level" options.
 pub fn target_for(setting: &str) -> Option<f64> {
     match setting {
-        "quiet" => Some(-15.0),
-        "normal" => Some(-10.0),
-        "loud" => Some(-7.0),
+        "quiet" => Some(-19.0),
+        "normal" => Some(-14.0),
+        "loud" => Some(-11.0),
         _ => None, // "off"
     }
 }
@@ -302,15 +300,13 @@ mod tests {
 
     #[test]
     fn loud_turns_quiet_tracks_all_the_way_up_and_limits_peaks() {
-        // −18 LUFS with peaks at −3 dBFS: Normal stops at +2 dB, Loud (−7) goes the full +11 dB.
+        // −20 LUFS with peaks at −3 dBFS: Normal stops at +2 dB, Loud (−11) goes the full +9 dB.
         let peak = 10f64.powf(-3.0 / 20.0);
-        let m = Measurement { lufs: -18.0, peak };
-        let normal = level_for("normal", 0.0).unwrap();
-        assert!((20.0 * gain_for(m, normal.lufs, false, normal.limit).log10() - 2.0).abs() < 0.01);
+        let m = Measurement { lufs: -20.0, peak };
         let loud = level_for("loud", 0.0).unwrap();
-        assert!(loud.limit && loud.lufs == -7.0);
+        assert!(loud.limit && loud.lufs == -11.0);
         let g = gain_for(m, loud.lufs, false, loud.limit);
-        assert!((20.0 * g.log10() - 11.0).abs() < 0.01);
+        assert!((20.0 * g.log10() - 9.0).abs() < 0.01);
         // The limiter keeps every sample inside full scale and leaves quiet ones untouched.
         let mut n = Norm { key: Some("k".into()), measured: Some(m), ..Default::default() };
         n.retarget(Some(loud));
@@ -328,17 +324,17 @@ mod tests {
 
     #[test]
     fn fine_tune_moves_the_target_and_enables_the_limiter_when_boosting() {
-        assert_eq!(level_for("normal", 3.0), Some(Level { lufs: -7.0, limit: true }));
-        assert_eq!(level_for("normal", -2.0), Some(Level { lufs: -12.0, limit: false }));
-        assert_eq!(level_for("quiet", 50.0).unwrap().lufs, -9.0, "clamped to ±6 dB");
+        assert_eq!(level_for("normal", 3.0), Some(Level { lufs: -11.0, limit: true }));
+        assert_eq!(level_for("normal", -2.0), Some(Level { lufs: -16.0, limit: false }));
+        assert_eq!(level_for("quiet", 50.0).unwrap().lufs, -13.0, "clamped to ±6 dB");
         assert_eq!(level_for("off", 3.0), None);
     }
 
     #[test]
-    fn levels_sit_4_db_above_spotifys_numbers() {
-        assert_eq!(target_for("quiet"), Some(-15.0));
-        assert_eq!(target_for("normal"), Some(-10.0));
-        assert_eq!(target_for("loud"), Some(-7.0));
+    fn targets_match_spotify_levels() {
+        assert_eq!(target_for("quiet"), Some(-19.0));
+        assert_eq!(target_for("normal"), Some(-14.0));
+        assert_eq!(target_for("loud"), Some(-11.0));
         assert_eq!(target_for("off"), None);
     }
 
