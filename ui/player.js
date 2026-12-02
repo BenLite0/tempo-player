@@ -309,7 +309,7 @@ export class Player extends EventTarget {
     clearTimeout(this._volTimer);
     this._volTimer = setTimeout(() => {
       if (this.mode === 'spotify' && this._inAppActive()) this.inApp.setVolume(v);
-      else if (this.mode === 'spotify') api.spotify.volume(v * 100, this._sp?.deviceId).catch(() => {});
+      else if (this.mode === 'spotify' && this._sp) this._spotifyVolume(this._sp.deviceId);
       else api.engine.volume(v).catch(() => {});
     }, 120);
     this._emit('volume');
@@ -349,7 +349,12 @@ export class Player extends EventTarget {
     // Spotify takes a moment to start; aim a little ahead so we land in sync.
     const start = startSecFn ? Math.max(0, startSecFn() + 0.35) : 0;
     this._pendingSeek = null;
-    await api.spotify.play(dev.id, [t.uri], Math.round(start * 1000));
+    try {
+      await api.spotify.play(dev.id, [t.uri], Math.round(start * 1000));
+    } catch (e) {
+      this._devCache = null; // the device may be gone; look again next time
+      throw e;
+    }
     if (token !== this._token) return;
     this._sp = { deviceId: dev.id, uri: t.uri, saw: false, last: 0, misses: 0 };
     this.duration = (t.durationMs || 0) / 1000;
@@ -357,11 +362,28 @@ export class Player extends EventTarget {
     this._setPlaying(true);
     if (paused) this.setPlaying(false).catch(() => {});
     if (this._inAppActive()) this.inApp.setVolume(this.volume);
-    else api.spotify.volume(this.volume * 100, dev.id).catch(() => {});
+    else this._spotifyVolume(dev.id);
     this._spPoll(1200);
   }
 
   async _spotifyDevice() {
+    // Asking Spotify for the device list before every song adds up; reuse the answer for a minute.
+    const c = this._devCache;
+    if (c && Date.now() - c.at < 60_000 && c.mode === this.spotifyMode && c.pref === this.spotifyDeviceId) return c.dev;
+    const dev = await this._findSpotifyDevice();
+    this._devCache = { dev, at: Date.now(), mode: this.spotifyMode, pref: this.spotifyDeviceId };
+    return dev;
+  }
+
+  /** Sets Spotify's volume, unless that device is already at it. */
+  _spotifyVolume(devId) {
+    const v = Math.round(this.volume * 100);
+    if (this._spVol?.dev === devId && this._spVol.v === v) return;
+    this._spVol = { dev: devId, v };
+    api.spotify.volume(v, devId).catch(() => (this._spVol = null));
+  }
+
+  async _findSpotifyDevice() {
     if (this.spotifyMode === 'tempo' && this.inApp) {
       const id = await this.inApp.enable(this.volume);
       if (!id) throw new Error(this.inApp.error || 'Spotify’s in-app player isn’t available.');
@@ -408,7 +430,7 @@ export class Player extends EventTarget {
       this._setClock(0);
       this._setPlaying(true);
       if (this._inAppActive()) this.inApp.setVolume(this.volume);
-      else api.spotify.volume(this.volume * 100, dev.id).catch(() => {});
+      else this._spotifyVolume(dev.id);
       this._spPoll(900);
     } catch (e) {
       if (token === this._token) {
@@ -473,9 +495,21 @@ export class Player extends EventTarget {
         }
       } catch (e) {
         console.warn('spotify poll', e);
+        if (/too many requests/i.test(e?.message || '')) return this._spPoll(30_000);
       }
-      this._spPoll(this.playing ? 1000 : 3000);
+      this._spPoll(this._spPollDelay());
     }, delay);
+  }
+
+  /**
+   * How long until the next look at Spotify's playback state. Spotify limits how many requests an
+   * app may make (and in development mode the limit is low), so Tempo keeps time itself and checks
+   * in every 8 s, then every second as the song nears its end to catch the switch on time.
+   */
+  _spPollDelay() {
+    if (!this.playing) return 10_000;
+    const left = this.duration ? this.duration - this.livePosition() : Infinity;
+    return left > 12 ? 8000 : 1000;
   }
 
   _stopSpotify(pause) {

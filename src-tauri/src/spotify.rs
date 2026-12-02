@@ -153,6 +153,9 @@ async fn api(
     query: &[(&str, String)],
     body: Option<Value>,
 ) -> Result<Value, String> {
+    if let Some(left) = backoff_left() {
+        return Err(rate_limited(left));
+    }
     let mut query: Vec<(&str, String)> = query.to_vec();
     let mut shrunk = false;
     for attempt in 0..3 {
@@ -169,15 +172,23 @@ async fn api(
             expire(st);
             continue;
         }
-        if status == 429 && attempt == 0 {
+        if status == 429 {
+            // Spotify's rate limit. Respect its Retry-After for every request (more requests while
+            // limited only extend the penalty); a short wait on the first try is waited out here.
             let wait = res
                 .headers()
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(1u64);
-            tokio::time::sleep(std::time::Duration::from_secs(wait.min(10))).await;
-            continue;
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(5u64)
+                .max(1);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+            *BACKOFF.lock().unwrap() = Some(until);
+            if attempt == 0 && wait <= 3 {
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                continue;
+            }
+            return Err(rate_limited(std::time::Duration::from_secs(wait)));
         }
         if status == 204 || status == 202 {
             return Ok(Value::Null);
@@ -440,6 +451,25 @@ pub async fn status(st: &AppState) -> Status {
 
 fn has_scope(tok: &crate::settings::Token, scope: &str) -> bool {
     tok.scope.as_deref().is_some_and(|s| s.split(' ').any(|x| x == scope))
+}
+
+/// Until when Spotify asked Tempo to stop sending requests (HTTP 429 + Retry-After).
+static BACKOFF: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+fn backoff_left() -> Option<std::time::Duration> {
+    let until = (*BACKOFF.lock().unwrap())?;
+    until.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero())
+}
+
+/// "Spotify: too many requests" with how long until Tempo may ask again.
+fn rate_limited(left: std::time::Duration) -> String {
+    let s = left.as_secs().max(1);
+    let when = match s {
+        0..=89 => format!("{s} seconds"),
+        90..=5399 => format!("{} minutes", s.div_ceil(60)),
+        _ => format!("{} hours", s.div_ceil(3600)),
+    };
+    format!("Spotify: too many requests. Spotify asked Tempo to wait {when}; it'll work again after that.")
 }
 
 /// A bare Spotify track id (the part after `spotify:track:`).
