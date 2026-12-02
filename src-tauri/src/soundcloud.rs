@@ -277,7 +277,47 @@ fn relay(st: &AppState) -> Option<RelayAuth> {
     st.group.sc_relay.lock().unwrap().clone().map(RelayAuth::Session)
 }
 
+// ---------------------------------------------------------------- rate limits
+// SoundCloud gives each app about 100 requests a minute (and 15,000 plays a day); the relay adds
+// its own per-invite caps. When told to slow down (HTTP 429), Tempo stops asking until the wait is
+// over: more requests while limited only extend it, and playback would skip from song to song.
+
+static BACKOFF: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Errors if SoundCloud asked Tempo to wait and that time isn't up.
+pub(crate) fn check_backoff() -> Result<(), String> {
+    let until = *BACKOFF.lock().unwrap();
+    match until.and_then(|u| u.checked_duration_since(std::time::Instant::now())).filter(|d| !d.is_zero()) {
+        Some(left) => Err(limited(left)),
+        None => Ok(()),
+    }
+}
+
+/// Records a 429 (using its Retry-After, or a minute) and returns the message to show.
+pub(crate) fn hit_limit(headers: &reqwest::header::HeaderMap) -> String {
+    let secs = headers
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(60)
+        .clamp(1, 24 * 3600);
+    let wait = std::time::Duration::from_secs(secs);
+    *BACKOFF.lock().unwrap() = Some(std::time::Instant::now() + wait);
+    limited(wait)
+}
+
+fn limited(left: std::time::Duration) -> String {
+    let s = left.as_secs().max(1);
+    let when = match s {
+        0..=89 => format!("{s} seconds"),
+        90..=5399 => format!("{} minutes", s.div_ceil(60)),
+        _ => format!("{} hours", s.div_ceil(3600)),
+    };
+    format!("SoundCloud: too many requests. SoundCloud asked Tempo to wait {when}; it'll work again after that.")
+}
+
 async fn relay_get(st: &AppState, r: &RelayAuth, url_or_path: &str, query: &[(&str, String)]) -> Result<Value, String> {
+    check_backoff()?;
     let path = url_or_path.strip_prefix(API).unwrap_or(url_or_path);
     let base = match r {
         RelayAuth::Key { relay, .. } => relay,
@@ -294,6 +334,9 @@ async fn relay_get(st: &AppState, r: &RelayAuth, url_or_path: &str, query: &[(&s
         .await
         .map_err(|e| format!("Couldn't reach the relay: {e}"))?;
     let code = res.status().as_u16();
+    if code == 429 {
+        return Err(hit_limit(res.headers()));
+    }
     let v: Value = res.json().await.unwrap_or(Value::Null);
     if !(200..300).contains(&code) {
         return Err(format!(
@@ -308,6 +351,7 @@ async fn get(st: &AppState, url_or_path: &str, query: &[(&str, String)]) -> Resu
     if let Some(r) = relay(st) {
         return relay_get(st, &r, url_or_path, query).await;
     }
+    check_backoff()?;
     let url = if url_or_path.starts_with("http") { url_or_path.to_string() } else { format!("{API}{url_or_path}") };
     for attempt in 0..2 {
         let res = st
@@ -322,6 +366,9 @@ async fn get(st: &AppState, url_or_path: &str, query: &[(&str, String)]) -> Resu
         if res.status().as_u16() == 401 && attempt == 0 {
             expire(st);
             continue;
+        }
+        if res.status().as_u16() == 429 {
+            return Err(hit_limit(res.headers()));
         }
         let ok = res.status().is_success();
         let code = res.status().as_u16();
@@ -339,6 +386,7 @@ async fn get(st: &AppState, url_or_path: &str, query: &[(&str, String)]) -> Resu
 
 /// A signed-in write (like / unlike) against the official API.
 async fn write(st: &AppState, method: reqwest::Method, path: &str) -> Result<(), String> {
+    check_backoff()?;
     for attempt in 0..2 {
         let res = st
             .http
@@ -353,6 +401,9 @@ async fn write(st: &AppState, method: reqwest::Method, path: &str) -> Result<(),
         if code == 401 && attempt == 0 {
             expire(st);
             continue;
+        }
+        if code == 429 {
+            return Err(hit_limit(res.headers()));
         }
         // Liking something already liked (or unliking something that isn't) is fine.
         if res.status().is_success() || (code == 404 && method == reqwest::Method::DELETE) {
@@ -652,6 +703,7 @@ pub async fn original_url(st: &AppState, urn: &str) -> Result<String, String> {
             .map(String::from)
             .ok_or_else(|| "The artist's original file isn't available.".to_string());
     }
+    check_backoff()?;
     let res = st
         .http_noredirect
         .get(format!("{API}/tracks/{urn}/download"))
@@ -660,6 +712,9 @@ pub async fn original_url(st: &AppState, urn: &str) -> Result<String, String> {
         .send()
         .await
         .map_err(|e| e.to_string())?;
+    if res.status().as_u16() == 429 {
+        return Err(hit_limit(res.headers()));
+    }
     if res.status().is_redirection() {
         if let Some(loc) = res.headers().get("location").and_then(|l| l.to_str().ok()) {
             return Ok(loc.to_string());

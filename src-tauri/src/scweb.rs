@@ -166,6 +166,9 @@ async fn fetch(st: &AppState, method: &reqwest::Method, url: &str, oauth: Option
     }
     let res = req.send().await.map_err(|e| Fail::Other(format!("Couldn't reach SoundCloud: {e}")))?;
     let code = res.status().as_u16();
+    if code == 429 {
+        return Err(Fail::Other(crate::soundcloud::hit_limit(res.headers())));
+    }
     if !(200..300).contains(&code) {
         return Err(Fail::Status(code));
     }
@@ -182,6 +185,7 @@ async fn get(st: &AppState, path_or_url: &str) -> Result<Value, String> {
 }
 
 async fn send(st: &AppState, method: reqwest::Method, path_or_url: &str) -> Result<Value, String> {
+    crate::soundcloud::check_backoff()?;
     let mut id = client_id(st).await?;
     let mut renewed = false;
     let mut rediscovered = false;
@@ -225,7 +229,6 @@ async fn send(st: &AppState, method: reqwest::Method, path_or_url: &str) -> Resu
                 });
             }
             Err(Fail::Status(404)) => return Err("Not found on SoundCloud.".into()),
-            Err(Fail::Status(429)) => return Err("SoundCloud is rate-limiting requests. Try again in a minute.".into()),
             Err(Fail::Status(code)) => return Err(format!("SoundCloud error {code}")),
         }
     }

@@ -527,6 +527,9 @@ export class Player extends EventTarget {
     this._error(msg);
     this._setPlaying(false);
     this._emit('track');
+    // Skip past a song that won't play, but not when the service asked Tempo to wait: the next
+    // song would fail the same way, and each try counts against the limit.
+    if (/too many requests/i.test(msg)) return;
     if (++this._errors < 3 && this.index < this.queue.length - 1) setTimeout(() => this.next(true), 1500);
   }
   _error(msg) {
