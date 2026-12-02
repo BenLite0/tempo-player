@@ -2,7 +2,7 @@ import { api, listen, coverUrl } from './api.js';
 import { Player, pickSpotifyDevice } from './player.js';
 import { Group, parseInvite } from './group.js';
 import { InAppSpotify } from './spotify-sdk.js';
-import { rank, queryFor, describe } from './match.js';
+import { rank, queryFor, describe, sameRecording } from './match.js';
 
 // ---------------------------------------------------------------- helpers
 const $ = (s, el = document) => el.querySelector(s);
@@ -714,6 +714,10 @@ function renderSettings() {
       <h3>Playback</h3>
       <label class="toggle"><input type="checkbox" id="bitperfect" ${s.bitPerfect ? 'checked' : ''}/> Bit-perfect output</label>
       <p>${esc(bpText)} Keep Tempo’s volume at 100% for bit-perfect playback; use your DAC or amp for volume.</p>
+      <label class="toggle" style="margin-top:14px"><input type="checkbox" id="same-fallback" ${s.sameSongFallback !== false ? 'checked' : ''}/> If a song won't play, play it from your other service</label>
+      <p>Only when it's certainly the same recording: the same ISRC code, or the same title, artist and length to within 3 seconds with no remix, sped-up, live or other version in the title. Otherwise the song is skipped as before.</p>
+      <label class="toggle" style="margin-top:10px"><input type="checkbox" id="spotify-copy" ${s.preferSpotifyCopy ? 'checked' : ''}/> Play SoundCloud songs from Spotify when it has the same recording</label>
+      <p>Spotify streams in higher quality than SoundCloud's 160 kbps (lossless in the Spotify app). Only for SoundCloud uploads whose ISRC code matches a Spotify song, which is usually official label releases. Remixes, edits and the artist's own lossless files stay on SoundCloud.</p>
     </div>
 
     <div class="card">
@@ -822,6 +826,8 @@ $('#view-body').addEventListener('change', guard(async (e) => {
   if (id === 'sc-secret') await saveSettings({ soundcloudClientSecret: e.target.value });
   if (id === 'sc-orig') await saveSettings({ preferSoundcloudOriginals: e.target.checked });
   if (id === 'bitperfect') await saveSettings({ bitPerfect: e.target.checked });
+  if (id === 'same-fallback') await saveSettings({ sameSongFallback: e.target.checked });
+  if (id === 'spotify-copy') await saveSettings({ preferSpotifyCopy: e.target.checked });
   if (e.target.name === 'sp-playback') await setSpotifyPlayback(e.target.value);
   if (e.target.name === 'sc-mode') await setSoundcloudMode(e.target.value);
   if (e.target.name === 'sc-norm') {
@@ -1664,7 +1670,7 @@ player.addEventListener('track', () => refreshLike());
 // ---------------------------------------------------------------- add the playing song to a mix
 const npMixBtn = $('#np-mix');
 npMixBtn.addEventListener('click', guard(async () => {
-  const t = player.current;
+  const t = player.current?._copyOf || player.current; // the song you chose, not its stand-in
   if (!t) return;
   const id = await pickMix(npMixBtn);
   if (!id) return;
@@ -1835,6 +1841,44 @@ function knownMatch(t) {
   }
   return usable && searched === usable ? null : undefined;
 }
+
+// ---------------------------------------------------------------- same song, your other service
+// For your own playback, switching happens only for the exact same recording (sameRecording):
+// a near-miss is worse than a skipped song.
+const ownService = (src) => (src === 'spotify' ? state.sp.connected : src === 'soundcloud' ? state.sc.connected || !!state.sc.invite : false);
+
+async function sameElsewhere(t) {
+  for (const source of ['spotify', 'soundcloud']) {
+    if (source === t.source || !ownService(source)) continue;
+    const list = await candidatesOn(source, t).catch(() => []);
+    const pick = list.find((c) => sameRecording(t, c));
+    if (pick) return pick;
+  }
+  return null;
+}
+
+player.findCopy = (t) => (state.settings.sameSongFallback === false ? Promise.resolve(null) : sameElsewhere(t));
+player.betterCopy = async (t) => {
+  const s = state.settings;
+  // Only SoundCloud uploads that carry an ISRC (label releases): then Spotify's copy is provably
+  // the same recording, and it's one quick lookup. The artist's own lossless file still wins.
+  if (!s.preferSpotifyCopy || t.source !== 'soundcloud' || !t.isrc || !state.sp.connected) return null;
+  if (t.originalLossless && s.preferSoundcloudOriginals) return null;
+  const list = await candidatesOn('spotify', t);
+  return list.find((c) => c.isrc && c.isrc === t.isrc) || null;
+};
+
+const fromName = (t) => (t.source === 'local' ? 'your library' : srcName[t.source]);
+let toldQuality = false;
+player.addEventListener('switched', (e) => {
+  const { from, to, why } = e.detail;
+  if (why === 'fallback') toast(`Couldn't play “${from.title}” from ${fromName(from)}. Playing the same recording from ${fromName(to)}.`, { ms: 5000 });
+  else if (why === 'back') toast(`Spotify couldn't play it, so back to ${fromName(to)}.`, { ms: 3000 });
+  else if (why === 'quality' && !toldQuality) {
+    toldQuality = true;
+    toast(`Playing “${to.title}” from Spotify: the same recording, in higher quality.`, { ms: 3500 });
+  }
+});
 
 /** Listeners: look up the next few songs ahead of time, so they start right away and the queue can say where they'll play from. */
 let prefetching = false;

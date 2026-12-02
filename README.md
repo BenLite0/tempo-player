@@ -79,6 +79,15 @@ The queue button (bottom right) shows what's playing and what's next. Drag songs
 
 The bottom of **Settings** shows how long you've listened on this computer: total minutes, then Spotify, SoundCloud and your own files, with a bar for the split. Only time actually playing counts (not paused or loading), including what you hear in Listen together. It's kept in `stats.json` in Tempo's data folder; **Reset** starts it again from zero.
 
+## Same song, other service
+
+If you've connected both Spotify and SoundCloud, Tempo can treat them as backups for each other (**Settings → Playback**):
+
+- **If a song won't play, play it from your other service** (on by default). When Spotify can't play a song (the app is closed, it's rate-limited) or a SoundCloud stream fails, Tempo plays the same recording from the other service, from where it stopped, and says so. Your own files that went missing work the same way.
+- **Play SoundCloud songs from Spotify when it has the same recording** (off by default). Spotify's stream is better than SoundCloud's 160 kbps AAC, and lossless in the Spotify app. If the Spotify copy fails, Tempo goes back to SoundCloud.
+
+Tempo switches only when it's certain it's the same recording, because a wrong version is worse than a skipped song. For a fallback, that means the same ISRC code (the ID labels give each recording), or the exact same title and artist, a length within 3 seconds, and no remix, sped-up, slowed, live, cover or other version in the title. Two different ISRCs never count as a match, even though they're sometimes the same audio, because remasters and clean edits get their own codes too. The quality switch is stricter: only matching ISRCs, which SoundCloud has for official label uploads. Remixes, edits and an artist's own lossless file always stay on SoundCloud. **Add to mix** adds the song you chose, not its stand-in.
+
 ## Play counts
 
 SoundCloud songs show how many times they've been played on SoundCloud (▸ 1.2M) next to their quality. Spotify doesn't give apps play counts (its Web API never has), and since February 2026 it doesn't give new developer apps its popularity score either, so Spotify songs show none.

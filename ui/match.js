@@ -122,3 +122,18 @@ export function rank(want, candidates, skip = new Set()) {
     .sort((a, b) => b.s - a.s)
     .map((x) => x.c);
 }
+
+export const SURE = 9;
+
+/**
+ * Strictly the same recording, for switching on its own without asking: the same ISRC; or, when
+ * the ISRCs aren't both known, the exact same title and artist, a length within 3 seconds, and no
+ * sign of being another version (remix, sped up, live…). Two different ISRCs never pass, even
+ * though they're sometimes the same audio: a remaster, a clean edit or a re-recording all get
+ * their own ISRC too.
+ */
+export function sameRecording(want, c) {
+  if (!want || !c) return false;
+  if (want.isrc && c.isrc) return want.isrc === c.isrc;
+  return matchScore(want, c) >= SURE;
+}

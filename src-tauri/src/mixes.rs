@@ -163,9 +163,9 @@ fn add_tracks(m: &mut Mix, tracks: Vec<Value>) -> usize {
         if m.tracks.iter().any(|x| track_id(x) == Some(tid.as_str())) {
             continue;
         }
-        // UI-only fields that shouldn't be persisted
+        // UI-only fields (all start with "_") that shouldn't be persisted
         if let Some(o) = t.as_object_mut() {
-            o.remove("_i");
+            o.retain(|k, _| !k.starts_with('_'));
         }
         m.tracks.push(t);
         added += 1;

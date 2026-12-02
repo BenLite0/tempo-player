@@ -45,7 +45,7 @@ impl History {
         }
         if let Some(o) = track.as_object_mut() {
             // UI-only fields
-            o.remove("_i");
+            o.retain(|k, _| !k.starts_with('_'));
             o.remove("autoplay");
         }
         let mut list = self.inner.lock().unwrap();

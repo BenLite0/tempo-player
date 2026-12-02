@@ -45,6 +45,10 @@ pub struct Settings {
     pub soundcloud_loudness: String,
     /// Fine-tune for that level, in dB (−6 to +6).
     pub soundcloud_loudness_trim: f64,
+    /// When a song won't play, play the exact same recording from your other service instead.
+    pub same_song_fallback: bool,
+    /// Play SoundCloud songs from Spotify when Spotify has the exact same recording (higher quality).
+    pub prefer_spotify_copy: bool,
 }
 
 impl Default for Settings {
@@ -74,6 +78,8 @@ impl Default for Settings {
             autoplay: true,
             soundcloud_loudness: "normal".into(),
             soundcloud_loudness_trim: 0.0,
+            same_song_fallback: true,
+            prefer_spotify_copy: false,
         }
     }
 }

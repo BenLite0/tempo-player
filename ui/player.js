@@ -52,6 +52,10 @@ export class Player extends EventTarget {
     // Group listening: a guest's player follows the host and ignores its own transport.
     this.locked = false;
     this._pendingSeek = null;
+    // Set by the app. Both return the exact same recording on another service, or null:
+    // findCopy(track) when a song won't play here; betterCopy(track) for a higher-quality copy.
+    this.findCopy = null;
+    this.betterCopy = null;
 
     listen('player://status', (st) => this._onEngine(st));
     listen('player://ended', (e) => {
@@ -199,9 +203,18 @@ export class Player extends EventTarget {
     this.context = null;
     this._pendingSeek = opts.startSecFn ? { fn: opts.startSecFn, paused: !!opts.paused } : null;
     this.index = i;
-    const t = this.queue[i];
+    let t = this.queue[i];
     const token = ++this._token;
     this.loading = true;
+    if (this.betterCopy && !this.locked && !t._copyOf && !t._noCopy) {
+      const better = await this.betterCopy(t).catch(() => null);
+      if (token !== this._token) return;
+      if (better) {
+        t = this.queue[i] = { ...better, _copyOf: t, _why: 'quality' };
+        this._emit('queue');
+        this.dispatchEvent(new CustomEvent('switched', { detail: { from: t._copyOf, to: t, why: 'quality' } }));
+      }
+    }
     this.engineStatus = null;
     this._lastErr = '';
     this._setClock(0);
@@ -529,10 +542,45 @@ export class Player extends EventTarget {
     this._setPlaying(false);
     this._emit('track');
     this._emitFailed(msg);
+    if (!this._tryCopy(msg)) this._skipAfterFail(msg);
+  }
+  _skipAfterFail(msg) {
     // Skip past a song that won't play, but not when the service asked Tempo to wait: the next
     // song would fail the same way, and each try counts against the limit.
     if (/too many requests/i.test(msg)) return;
     if (++this._errors < 3 && this.index < this.queue.length - 1) setTimeout(() => this.next(true), 1500);
+  }
+  /**
+   * The song failed: play the same recording from another service instead, from where it stopped.
+   * A higher-quality copy that fails goes back to the song as it was. Returns false if there's
+   * nothing to try (then the usual skip happens).
+   */
+  _tryCopy(msg) {
+    const t = this.current;
+    const i = this.index;
+    if (!t || this.locked || this.context) return false;
+    const pos = this.position;
+    const swap = (to, why) => {
+      this.queue[i] = to;
+      this._emit('queue');
+      this.dispatchEvent(new CustomEvent('switched', { detail: { from: t, to, why, msg } }));
+      this.playAt(i, pos > 1 ? { startSecFn: () => pos } : {});
+    };
+    if (t._copyOf) {
+      if (t._why !== 'quality') return false; // already the stand-in; don't go round in circles
+      swap({ ...t._copyOf, _noCopy: true }, 'back');
+      return true;
+    }
+    if (!this.findCopy) return false;
+    const token = this._token;
+    this.findCopy(t)
+      .then((alt) => {
+        if (token !== this._token || this.index !== i) return;
+        if (alt) swap({ ...alt, _copyOf: t, _why: 'fallback', _noCopy: true }, 'fallback');
+        else this._skipAfterFail(msg);
+      })
+      .catch(() => token === this._token && this._skipAfterFail(msg));
+    return true;
   }
   _error(msg) {
     this.dispatchEvent(new CustomEvent('error', { detail: msg }));
