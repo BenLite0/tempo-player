@@ -622,6 +622,21 @@ pub fn history_clear(app: AppHandle, state: State<'_, AppState>) -> R<()> {
     Ok(())
 }
 
+// ---------------- Listening time ----------------
+
+#[tauri::command]
+pub fn stats_get(state: State<'_, AppState>) -> crate::stats::Stats {
+    state.stats.get()
+}
+#[tauri::command]
+pub fn stats_add(state: State<'_, AppState>, source: String, secs: f64) -> R<()> {
+    state.stats.add(&source, secs)
+}
+#[tauri::command]
+pub fn stats_reset(state: State<'_, AppState>) -> R<()> {
+    state.stats.reset()
+}
+
 // ---------------- Likes (Spotify Liked Songs, SoundCloud likes) ----------------
 
 /// Whether a track is liked: true/false, or null when it can't be told (e.g. not signed in).

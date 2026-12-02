@@ -75,6 +75,10 @@ It skips songs you've recently played and is off while you're listening along to
 
 The queue button (bottom right) shows what's playing and what's next. Drag songs by their row to reorder them, the bin icon removes one, double-click plays one now, and **Clear** empties what's coming up. In Listen together, listeners see the session's queue here instead.
 
+## Listening time
+
+The bottom of **Settings** shows how long you've listened on this computer: total minutes, then Spotify, SoundCloud and your own files, with a bar for the split. Only time actually playing counts (not paused or loading), including what you hear in Listen together. It's kept in `stats.json` in Tempo's data folder; **Reset** starts it again from zero.
+
 ## Play counts
 
 SoundCloud songs show how many times they've been played on SoundCloud (▸ 1.2M) next to their quality. Spotify doesn't give apps play counts (its Web API never has), and since February 2026 it doesn't give new developer apps its popularity score either, so Spotify songs show none.
@@ -239,6 +243,7 @@ src-tauri/src/
   soundcloud.rs, hls.rs SoundCloud API, original files, HLS streams
   mixes.rs              Cross-service playlists
   history.rs            Listening history
+  stats.rs              Listening time per source
   group.rs              tempo:// invite links, in-app relay
   library.rs            Local library: scanning, tags, cover art
   portable.rs           Portable mode: TempoData folder, moved-folder fix-up, DPAPI-encrypted logins

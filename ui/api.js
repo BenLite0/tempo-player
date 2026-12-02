@@ -90,6 +90,12 @@ export const api = {
     clear: () => invoke('history_clear')
   },
 
+  stats: {
+    get: () => invoke('stats_get'),
+    add: (source, secs) => invoke('stats_add', { source, secs }),
+    reset: () => invoke('stats_reset')
+  },
+
   likes: {
     status: (source, id) => invoke('like_status', { source, id }),
     set: (source, id, liked) => invoke('like_set', { source, id, liked })

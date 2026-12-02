@@ -731,7 +731,81 @@ function renderSettings() {
         <tr><td>SoundCloud</td><td>AAC 160 kbps stream, or the artist’s original upload (often lossless) when downloads are enabled.</td></tr>
       </table>
     </div>
+
+    <div class="card" id="stats-card">
+      <h3>Listening time</h3>
+      <div id="stats-body"><p class="g-note">Counting…</p></div>
+    </div>
   </div>`;
+  fillStats();
+}
+
+// ---------------------------------------------------------------- listening time
+// Counted while something is actually playing (not paused, not loading), per source, on this
+// computer. Reported to the app every 30 s and whenever the source or play state changes.
+const lt = { source: null, pending: 0, last: performance.now() };
+const listenSource = () => {
+  const s = player.current?.source;
+  return player.playing && !player.loading && ['spotify', 'soundcloud', 'local'].includes(s) ? s : null;
+};
+
+function tickListening() {
+  const now = performance.now();
+  // Timers slow down while the window is hidden, so count the real time that passed (capped, so
+  // a sleeping computer doesn't count).
+  const dt = Math.min((now - lt.last) / 1000, 90);
+  lt.last = now;
+  if (lt.source) lt.pending += dt;
+  const src = listenSource();
+  if (src !== lt.source || lt.pending >= 30) flushListening();
+  lt.source = src;
+}
+
+function flushListening() {
+  const p = lt.source && lt.pending >= 0.5 ? api.stats.add(lt.source, lt.pending).catch(() => {}) : Promise.resolve();
+  lt.pending = 0;
+  return p;
+}
+
+setInterval(tickListening, 1000);
+for (const ev of ['state', 'track']) player.addEventListener(ev, tickListening);
+window.addEventListener('beforeunload', () => {
+  tickListening();
+  flushListening();
+});
+
+const minutes = (secs) => Math.floor(secs / 60);
+function hoursText(secs) {
+  const m = minutes(secs);
+  if (m < 60) return '';
+  const h = Math.floor(m / 60);
+  return `${h.toLocaleString()} h ${m % 60} min`;
+}
+
+async function fillStats() {
+  tickListening();
+  await flushListening();
+  const s = await api.stats.get().catch(() => null);
+  const body = $('#stats-body');
+  if (!body) return;
+  if (!s) return void (body.innerHTML = '<p class="g-note">Couldn’t load your listening time.</p>');
+  const parts = [
+    ['spotify', 'Spotify', s.spotifySecs],
+    ['soundcloud', 'SoundCloud', s.soundcloudSecs],
+    ['local', 'Your files', s.localSecs]
+  ].filter(([key, , v]) => v > 0 || key !== 'local');
+  const total = s.spotifySecs + s.soundcloudSecs + s.localSecs;
+  const pct = (v) => (total > 0 ? Math.round((v / total) * 100) : 0);
+  const since = new Date(s.since).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+  body.innerHTML = `
+    <div class="stats-total"><b>${minutes(total).toLocaleString()}</b> minutes${hoursText(total) ? ` <span>(${hoursText(total)})</span>` : ''}</div>
+    <div class="stats-bar" role="img" aria-label="${parts.map(([, l, v]) => `${l} ${pct(v)}%`).join(', ')}">
+      ${total > 0 ? parts.filter(([, , v]) => v > 0).map(([k, , v]) => `<span class="${k}" style="flex-grow:${v}"></span>`).join('') : '<span class="none"></span>'}
+    </div>
+    <div class="stats-rows">${parts.map(([k, l, v]) => `
+      <div class="stats-row"><span class="dot ${k}"></span><span class="stats-name">${l}</span><span class="stats-min">${minutes(v).toLocaleString()} min</span><span class="stats-pct">${pct(v)}%</span></div>`).join('')}
+    </div>
+    <p class="g-note">Time spent actually playing on this computer since ${esc(since)}. <button class="link-btn" data-set="stats-reset">Reset</button></p>`;
 }
 
 $('#view-body').addEventListener('input', (e) => {
@@ -773,6 +847,12 @@ $('#view-body').addEventListener('click', guard(async (e) => {
   if (!b) return;
   const what = b.dataset.set;
   if (what === 'sp-guide') return setupSpotify();
+  if (what === 'stats-reset') {
+    if (!(await confirmDialog('Reset listening time?', 'Your Spotify, SoundCloud and file totals go back to zero and start counting from now.', { ok: 'Reset', danger: true }))) return;
+    lt.pending = 0;
+    await api.stats.reset();
+    return fillStats();
+  }
   if (what === 'sp-reconnect') {
     b.disabled = true;
     b.textContent = 'Waiting for browser…';
