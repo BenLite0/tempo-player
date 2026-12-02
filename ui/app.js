@@ -411,6 +411,7 @@ function qualityBadges(t) {
   if (t.source === 'soundcloud') {
     if (t.originalPlayable) return `<span class="badge orig" title="Artist provides the original file">Original ${esc((t.originalFormat || '').toUpperCase())}</span>`;
     if (t.access === 'preview') return `<span class="badge warn">Preview</span>`;
+    if (viaSpotify(t)) return `<span class="badge sp" title="${esc(t.quality || 'SoundCloud won’t stream this here')}. Tempo plays Spotify’s copy of the same recording, if it has one.">Via Spotify</span>`;
     return `<span class="badge">AAC 160</span>`;
   }
   return `<span class="badge sp" title="Lossless when Spotify's Audio quality is set to Lossless">Connect</span>`;
@@ -432,13 +433,19 @@ function rowActions(t) {
   return a;
 }
 
+/** A SoundCloud song SoundCloud won't stream here (DRM or blocked), that Spotify may have. */
+const viaSpotify = (t) =>
+  t.source === 'soundcloud' && t.access === 'blocked' && state.sp.connected && state.settings.sameSongFallback !== false;
+/** Can start playing: on its own service, or through Spotify's copy of the same recording. */
+const canStart = (t) => isPlayable(t) || viaSpotify(t);
+
 function isPlayable(t) {
   return t.source === 'local' ? t.playable !== false : t.access !== 'blocked';
 }
 
 function rowHtml(t, i) {
   const cur = player.current?.id === t.id;
-  return `<div class="row${cur ? ' playing' : ''}${isPlayable(t) ? '' : ' disabled'}" data-i="${i}">
+  return `<div class="row${cur ? ' playing' : ''}${canStart(t) ? '' : ' disabled'}" data-i="${i}">
     <div class="r-num"><span class="n">${i + 1}</span><button class="icon-btn play-mini" data-row="play">${I.play}</button></div>
     <div class="r-main"><div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
       <div class="r-text"><div class="r-title">${esc(t.title)}</div><div class="r-artist">${artistLinks(t)}</div></div></div>
@@ -582,7 +589,7 @@ $('#view-header').addEventListener('click', (e) => {
   if (state.view.type === 'sp-pl' && state.view.readable === false) {
     return player.playSpotifyContext(state.view, b.dataset.list === 'shuffle');
   }
-  const list = visibleTracks().filter(isPlayable);
+  const list = visibleTracks().filter(canStart);
   if (!list.length) return;
   if (b.dataset.list === 'shuffle' && !player.shuffle) player.toggleShuffle();
   if (b.dataset.list === 'play' && player.shuffle) player.toggleShuffle();
@@ -597,8 +604,8 @@ $('#view-header').addEventListener('input', (e) => {
 function playFrom(list, i) {
   const t = list[i];
   if (group.role === 'guest') return suggestToHost(t);
-  if (!isPlayable(t)) return toast(t.unplayableReason || 'This track can’t be played.', { error: true });
-  const playable = list.filter(isPlayable);
+  if (!canStart(t)) return toast(t.unplayableReason || 'This track can’t be played.', { error: true });
+  const playable = list.filter(canStart);
   player.setQueue(playable, playable.indexOf(t));
 }
 
@@ -1730,7 +1737,7 @@ const addViewToMix = guard(async (btn) => {
       drawTracks();
     }
   }
-  const n = await api.mixes.add(id, tracks.filter(isPlayable));
+  const n = await api.mixes.add(id, tracks.filter(canStart));
   const m = state.mixes.find((x) => x.id === id);
   toast(`Added ${n} song${n === 1 ? '' : 's'} to ${m?.name || 'the mix'}${n < tracks.length ? ` (${tracks.length - n} already there or unplayable)` : ''}`);
 });
@@ -1860,6 +1867,16 @@ async function sameElsewhere(t) {
 player.findCopy = (t) => (state.settings.sameSongFallback === false ? Promise.resolve(null) : sameElsewhere(t));
 player.betterCopy = async (t) => {
   const s = state.settings;
+  // SoundCloud won't stream it here (DRM-protected label release, or blocked): Spotify's copy of the
+  // same recording, or a clear reason it won't play.
+  if (viaSpotify(t)) {
+    const list = await candidatesOn('spotify', t).catch(() => []);
+    const c = list.find((x) => sameRecording(t, x));
+    if (c) return { ...c, _why: 'stand-in' };
+    const e = new Error(`“${t.title}” only plays on soundcloud.com, and Spotify doesn't have the exact same recording.`);
+    e.fatal = true;
+    throw e;
+  }
   // Only SoundCloud uploads that carry an ISRC (label releases): then Spotify's copy is provably
   // the same recording, and it's one quick lookup. The artist's own lossless file still wins.
   if (!s.preferSpotifyCopy || t.source !== 'soundcloud' || !t.isrc || !state.sp.connected) return null;
@@ -1869,11 +1886,14 @@ player.betterCopy = async (t) => {
 };
 
 const fromName = (t) => (t.source === 'local' ? 'your library' : srcName[t.source]);
-let toldQuality = false;
+let toldQuality = false, toldStandIn = false;
 player.addEventListener('switched', (e) => {
   const { from, to, why } = e.detail;
   if (why === 'fallback') toast(`Couldn't play “${from.title}” from ${fromName(from)}. Playing the same recording from ${fromName(to)}.`, { ms: 5000 });
-  else if (why === 'back') toast(`Spotify couldn't play it, so back to ${fromName(to)}.`, { ms: 3000 });
+  else if (why === 'stand-in' && !toldStandIn) {
+    toldStandIn = true;
+    toast(`“${from.title}” is DRM-protected on SoundCloud, so it's playing Spotify's copy of the same recording.`, { ms: 4500 });
+  } else if (why === 'back') toast(`Spotify couldn't play it, so back to ${fromName(to)}.`, { ms: 3000 });
   else if (why === 'quality' && !toldQuality) {
     toldQuality = true;
     toast(`Playing “${to.title}” from Spotify: the same recording, in higher quality.`, { ms: 3500 });

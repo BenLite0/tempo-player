@@ -207,12 +207,22 @@ export class Player extends EventTarget {
     const token = ++this._token;
     this.loading = true;
     if (this.betterCopy && !this.locked && !t._copyOf && !t._noCopy) {
-      const better = await this.betterCopy(t).catch(() => null);
+      let better = null;
+      try {
+        better = await this.betterCopy(t);
+      } catch (e) {
+        // Couldn't play it here at all, and there's no copy elsewhere: say why, then move on.
+        if (e?.fatal && token === this._token) {
+          this._emit('track');
+          return this._fail(e.message);
+        }
+      }
       if (token !== this._token) return;
       if (better) {
-        t = this.queue[i] = { ...better, _copyOf: t, _why: 'quality' };
+        const why = better._why || 'quality';
+        t = this.queue[i] = { ...better, _copyOf: t, _why: why };
         this._emit('queue');
-        this.dispatchEvent(new CustomEvent('switched', { detail: { from: t._copyOf, to: t, why: 'quality' } }));
+        this.dispatchEvent(new CustomEvent('switched', { detail: { from: t._copyOf, to: t, why } }));
       }
     }
     this.engineStatus = null;
