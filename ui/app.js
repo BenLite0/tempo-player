@@ -2,6 +2,7 @@ import { api, listen, coverUrl } from './api.js';
 import { Player, pickSpotifyDevice } from './player.js';
 import { Group, parseInvite } from './group.js';
 import { InAppSpotify } from './spotify-sdk.js';
+import { rank, queryFor, describe } from './match.js';
 
 // ---------------------------------------------------------------- helpers
 const $ = (s, el = document) => el.querySelector(s);
@@ -76,7 +77,7 @@ const guard = (fn) => async (...a) => {
 
 // ---------------------------------------------------------------- state
 const player = new Player();
-const group = new Group(player, (t) => resolveForMe(t));
+const group = new Group(player, (t, opts) => resolveForMe(t, opts));
 const inApp = new InAppSpotify();
 player.inApp = inApp;
 const state = {
@@ -1129,7 +1130,7 @@ function renderSessionQueue() {
   const row = (t, cur, k) => `<div class="q-item${cur ? ' current' : canMove ? ' movable' : ''}"${cur ? '' : ` data-q="${k}"`}>
       ${!cur && canMove ? `<span class="q-grip" aria-hidden="true">${I.grip}</span>` : ''}
       <div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
-      <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}</div></div>
+      <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}${cur ? '' : matchTag(t)}</div></div>
     </div>`;
   const up = m?.upcoming || [];
   const host = esc(group.hostName || 'the host');
@@ -1748,56 +1749,126 @@ const deleteMix = guard(async () => {
 });
 
 // ---------------------------------------------------------------- matching songs across services
-const norm = (s) =>
-  String(s || '')
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
-    .replace(/\((feat|ft|with)[^)]*\)|\[(feat|ft|with)[^\]]*\]|\s(feat|ft)\.?\s.*$/g, '')
-    .replace(/\s-\s.*(remaster|version|edit|mix).*$/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-const firstArtist = (a) => norm(String(a || '').split(/,|&| x | and /i)[0]);
+// What each service offered for a song (best first), what this listener turned down, and lookups
+// in progress, so the same song is never searched twice in a row and a wrong match has a runner-up.
+const matches = new Map(); // `${song id}|${service}` -> { at, list }
+const rejected = new Map(); // song id -> Set of candidate ids
+const lookups = new Map(); // `${song id}|${service}` -> Promise<list>
+const MATCH_TTL = 60 * 60e3, MISS_TTL = 5 * 60e3;
 
-function matchScore(want, c) {
-  const ta = norm(want.title), tb = norm(c.title);
-  const fa = firstArtist(want.artist), ab = norm(c.artist);
-  let score = 0;
-  if (ta && tb && ta === tb) score += 3;
-  else if (ta && tb && (ta.includes(tb) || tb.includes(ta))) score += 2;
-  if (fa && (ab.includes(fa) || norm(c.title).includes(fa))) score += 2;
-  if (want.durationMs && c.durationMs && Math.abs(want.durationMs - c.durationMs) < 6000) score += 1;
-  return score;
+function candidatesOn(source, want) {
+  const key = `${want.id}|${source}`;
+  const hit = matches.get(key);
+  if (hit && Date.now() - hit.at < (hit.list.length ? MATCH_TTL : MISS_TTL)) return Promise.resolve(hit.list);
+  if (lookups.has(key)) return lookups.get(key);
+  const job = (async () => {
+    const search = source === 'spotify' ? api.spotify.search : api.soundcloud.search;
+    const found = new Map();
+    const add = (res) => res?.tracks?.forEach((c) => isPlayable(c) && c.access !== 'preview' && found.set(c.id, c));
+    const best = () => rank(want, [...found.values()]);
+    // A recording's ISRC finds it on Spotify exactly, in one request.
+    if (source === 'spotify' && want.isrc) add(await search(`isrc:${want.isrc}`).catch(() => null));
+    let list = best();
+    if (!list.length) {
+      add(await search(queryFor(want))); // a failure here (rate limit, offline) isn't remembered as "not found"
+      list = best();
+    }
+    // SoundCloud's search leans on uploader names, which often aren't the artist's: try the title alone.
+    if (!list.length && source === 'soundcloud') {
+      add(await search(describe(want).title).catch(() => null));
+      list = best();
+    }
+    matches.set(key, { at: Date.now(), list: list.slice(0, 8) });
+    if (matches.size > 500) matches.delete(matches.keys().next().value);
+    return list;
+  })().finally(() => lookups.delete(key));
+  lookups.set(key, job);
+  return job;
 }
 
-async function findOn(source, want) {
-  const q = `${want.title} ${String(want.artist || '').split(',')[0]}`.trim();
-  const res = source === 'spotify' ? await api.spotify.search(q) : await api.soundcloud.search(q);
-  let best = null, bestScore = 0;
-  for (const c of res.tracks) {
-    if (!isPlayable(c) || c.access === 'preview') continue;
-    const sc = matchScore(want, c);
-    if (sc > bestScore) [best, bestScore] = [c, sc];
-  }
-  return bestScore >= 4 ? best : null;
-}
+const canPlayOn = (source) => (source === 'spotify' ? state.sp.connected : source === 'soundcloud' ? scAvailable() : true);
+const playsDirectly = (t, skip) =>
+  !skip.has(t.id) &&
+  ((t.source === 'spotify' && !!t.uri && canPlayOn('spotify')) ||
+    (t.source === 'soundcloud' && !!t.urn && t.access !== 'blocked' && canPlayOn('soundcloud')));
 
-/** Turns a track someone else shared into one this computer can play, or null. */
-async function resolveForMe(t) {
+/**
+ * Turns a track someone else shared into one this computer can play, or null: the track itself if
+ * your accounts can play it, else your own copy, else the same song on your Spotify or SoundCloud.
+ * `avoid`: services that just failed to play it. `reject`: a match that turned out wrong.
+ */
+async function resolveForMe(t, { avoid = [], reject = null } = {}) {
   if (!t) return null;
-  if (t.source === 'spotify' && state.sp.connected && t.uri) return t;
-  if (t.source === 'soundcloud' && scAvailable() && t.urn && t.access !== 'blocked') return t;
-  const own = state.local.find((l) => l.playable !== false && matchScore(t, l) >= 5);
-  if (own) return own;
-  if (t.source !== 'spotify' && state.sp.connected) {
-    const m = await findOn('spotify', t).catch(() => null);
-    if (m) return m;
+  const skip = rejected.get(t.id) || new Set();
+  if (reject) rejected.set(t.id, skip.add(reject.id));
+  const no = new Set(avoid);
+  if (!no.has(t.source) && playsDirectly(t, skip)) return t;
+  if (!no.has('local') && state.local.length) {
+    const own = rank(t, state.local.filter((l) => l.playable !== false), skip)[0];
+    if (own) return own;
   }
-  if (t.source !== 'soundcloud' && scAvailable()) {
-    const m = await findOn('soundcloud', t).catch(() => null);
-    if (m) return m;
+  for (const source of ['spotify', 'soundcloud']) {
+    if (no.has(source) || !canPlayOn(source)) continue;
+    const list = await candidatesOn(source, t).catch((e) => (console.warn('match', source, e), []));
+    const pick = list.find((c) => !skip.has(c.id));
+    if (pick) return pick;
   }
   return null;
+}
+
+/**
+ * What this listener already knows about playing `t`, without looking anything up: 'direct',
+ * the matched track, null (searched, not found), or undefined (not looked up yet).
+ */
+function knownMatch(t) {
+  const skip = rejected.get(t.id) || new Set();
+  if (playsDirectly(t, skip)) return 'direct';
+  let searched = 0, usable = 0;
+  for (const source of ['spotify', 'soundcloud']) {
+    if (!canPlayOn(source)) continue;
+    usable++;
+    const hit = matches.get(`${t.id}|${source}`);
+    if (!hit) continue;
+    searched++;
+    const pick = hit.list.find((c) => !skip.has(c.id));
+    if (pick) return pick;
+  }
+  return usable && searched === usable ? null : undefined;
+}
+
+/** Listeners: look up the next few songs ahead of time, so they start right away and the queue can say where they'll play from. */
+let prefetching = false;
+async function prefetchUpcoming() {
+  if (prefetching || group.role !== 'guest') return;
+  prefetching = true;
+  try {
+    for (const t of (group.latest?.upcoming || []).slice(0, 3)) {
+      if (group.role !== 'guest') break;
+      if (knownMatch(t) !== undefined) continue;
+      await resolveForMe(t).catch(() => {});
+      renderGroup();
+      renderQueue();
+    }
+  } finally {
+    prefetching = false;
+  }
+}
+let prefetchTimer = 0;
+group.addEventListener('change', () => {
+  if (group.role !== 'guest' || prefetchTimer) return;
+  prefetchTimer = setTimeout(() => {
+    prefetchTimer = 0;
+    prefetchUpcoming();
+  }, 2000);
+});
+
+/** A small label for a session song: where it'll play from for you, or that it won't. */
+function matchTag(t) {
+  if (group.role !== 'guest') return '';
+  const k = knownMatch(t);
+  if (k === 'direct' || k === undefined) return '';
+  if (k === null) return '<span class="m-tag off">Not on your services</span>';
+  return `<span class="m-tag">${k.source === 'local' ? 'Your file' : `${srcName[k.source]} match`}</span>`;
 }
 
 // ---------------------------------------------------------------- listen together
@@ -1885,25 +1956,33 @@ function renderGroup() {
   const m = group.latest;
   const host = group.hostName || 'the host';
   const tr = m?.track;
-  const via = group.playingAs && tr && group.playingAs.source !== tr.source ? `Playing from ${srcName[group.playingAs.source]} (matched)` : '';
+  const pa = group.playingAs;
+  const matched = pa && tr && pa.id !== tr.id;
+  const via = matched
+    ? `<div class="g-via">${pa.source === 'local' ? 'Playing your own copy' : `Playing from ${srcName[pa.source]}: “${esc(pa.title)}” by ${esc(pa.artist)}`}
+         <button class="link-btn" data-g="wrong" title="Try the next best match">Wrong song?</button></div>`
+    : '';
   let unavailable = '';
   if (group.unavailable) {
     const t = group.unavailable;
-    const need = t.source === 'spotify' ? 'Connect Spotify in Settings to hear Spotify songs.' : t.source === 'soundcloud' ? 'Connect SoundCloud or Spotify in Settings to hear this.' : 'Connect Spotify in Settings so Tempo can find this song for you.';
+    const have = ['spotify', 'soundcloud'].filter(canPlayOn).map((x) => srcName[x]);
+    const need = have.length
+      ? `Tempo couldn't find it on your ${have.join(' or ')}.${have.length < 2 ? ` Connecting ${have[0] === 'Spotify' ? 'SoundCloud' : 'Spotify'} in Settings may help.` : ''}`
+      : 'Connect Spotify or SoundCloud in Settings so Tempo can play it, or find the same song, for you.';
     unavailable = `<p class="g-note warn">Can't play “${esc(t.title)}” here. ${need}</p>`;
   }
   const hostApp = !state.sp.connected
-    ? `<div class="g-note">Spotify songs play on <b>your own</b> Spotify (Premium). Connect it with your own free Spotify app; the guide takes about 2 minutes.
+    ? `<div class="g-note">${scAvailable() ? 'Without Spotify, Tempo plays Spotify songs from SoundCloud when it finds them there. For every song in its exact version, connect <b>your own</b> Spotify (Premium)' : 'Spotify songs play on <b>your own</b> Spotify (Premium)'}. Connect it with your own free Spotify app; the guide takes about 2 minutes.
          <div class="status-line"><button class="btn primary" data-g="sp-setup">Set up Spotify</button>${group.hostMeta.spotifyClientId ? `<button class="btn" data-g="use-host-app" title="${esc(host)} must add your Spotify email under User Management (max 5 people)">Use ${esc(host)}'s app ID</button>` : ''}</div></div>`
     : '';
   const upcoming = (m?.upcoming || []).slice(0, 12);
   groupBody.innerHTML = `
     ${status}
     <div class="g-host">Listening with <b>${esc(host)}</b></div>
-    ${tr ? `<div class="g-now"><div class="r-art" style="background-image:${cssUrl(tr.artwork)}"></div><div class="q-text"><div class="q-title">${esc(tr.title)}</div><div class="q-artist">${esc(tr.artist)}</div>${via ? `<div class="g-via">${esc(via)}</div>` : ''}</div></div>` : '<p class="g-note">Nothing playing yet.</p>'}
+    ${tr ? `<div class="g-now"><div class="r-art" style="background-image:${cssUrl(tr.artwork)}"></div><div class="q-text"><div class="q-title">${esc(tr.title)}</div><div class="q-artist">${esc(tr.artist)}</div>${via}</div></div>` : '<p class="g-note">Nothing playing yet.</p>'}
     ${unavailable}${hostApp}
     ${group.relaySoundcloud && !state.sc.connected ? `<p class="g-note">SoundCloud songs play through this session, nothing to set up. Search above to find SoundCloud songs to add.</p>` : ''}
-    ${upcoming.length ? `<div class="q-label">Up next</div>${upcoming.map((t) => `<div class="q-item"><div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div><div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}</div></div></div>`).join('')}` : ''}
+    ${upcoming.length ? `<div class="q-label">Up next</div>${upcoming.map((t) => `<div class="q-item"><div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div><div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}${matchTag(t)}</div></div></div>`).join('')}` : ''}
     ${group.hostMeta.allowSuggestions !== false ? `<p class="g-note">Press ${I.queue} on any song to add it to ${esc(host)}'s queue.</p>` : ''}
     ${memberList()}
     <button class="btn g-wide" data-g="leave">Leave session</button>`;
@@ -2050,6 +2129,15 @@ groupBody.addEventListener('click', guard(async (e) => {
   if (what === 'leave') {
     if (group.role === 'host' && !(await confirmDialog('End the session?', 'Everyone listening along will be disconnected.', { ok: 'End session', danger: true }))) return;
     group.leave();
+  }
+  if (what === 'wrong') {
+    b.disabled = true;
+    const now = await group.rematch({ reject: true });
+    if (!now) {
+      renderGroup();
+      return toast('No other match found, so the current one keeps playing.', { ms: 4000 });
+    }
+    return toast(`Trying “${now.title}” by ${now.artist}`, { ms: 2500 });
   }
   if (what === 'sp-setup') return setupSpotify();
   if (what === 'use-host-app') {

@@ -492,6 +492,7 @@ export class Player extends EventTarget {
         } else if (++sp.misses > 8) {
           this._error('Spotify didn’t start playback on the selected device.');
           this._setPlaying(false);
+          this._emitFailed('Spotify didn’t start playback');
         }
       } catch (e) {
         console.warn('spotify poll', e);
@@ -527,6 +528,7 @@ export class Player extends EventTarget {
     this._error(msg);
     this._setPlaying(false);
     this._emit('track');
+    this._emitFailed(msg);
     // Skip past a song that won't play, but not when the service asked Tempo to wait: the next
     // song would fail the same way, and each try counts against the limit.
     if (/too many requests/i.test(msg)) return;
@@ -534,6 +536,10 @@ export class Player extends EventTarget {
   }
   _error(msg) {
     this.dispatchEvent(new CustomEvent('error', { detail: msg }));
+  }
+  /** The current song couldn't be played (as opposed to a passing error, like a failed seek). */
+  _emitFailed(msg) {
+    this.dispatchEvent(new CustomEvent('failed', { detail: { msg, track: this.current } }));
   }
   _setClock(pos) {
     this._clock = { pos, at: performance.now() };

@@ -33,6 +33,9 @@ pub struct Track {
     /// Each credited artist, for opening their page.
     pub artists: Vec<Value>,
     pub album_id: String,
+    /// The recording's ISRC, for finding the same song on SoundCloud.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub isrc: String,
 }
 
 #[derive(Serialize)]
@@ -259,6 +262,7 @@ fn norm_track_in(t: &Value, album: Option<&Value>) -> Option<Track> {
             .filter_map(|a| Some(json!({ "id": a["id"].as_str()?, "name": a["name"] })))
             .collect(),
         album_id: al["id"].as_str().unwrap_or_default().to_string(),
+        isrc: crate::soundcloud::isrc_of(t["external_ids"]["isrc"].as_str()),
     })
 }
 

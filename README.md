@@ -193,7 +193,7 @@ Click the people icon in the player bar, then **Start session**, and send the in
 | A SoundCloud song | Their Tempo, through your relay's SoundCloud (nothing for them to set up) |
 | One of your local files | Their own copy if their library has the same song; otherwise a Spotify, then SoundCloud, match |
 
-Anyone in the session can search Spotify (if they've connected it) and SoundCloud (through the relay) and add songs to the shared queue, and the queue mixes both freely. A friend without Spotify still hears Spotify songs when the same song is on SoundCloud: Tempo matches it there.
+Anyone in the session can search Spotify (if they've connected it) and SoundCloud (through the relay) and add songs to the shared queue, and the queue mixes both freely. A friend without Spotify still hears Spotify songs when the same song is on SoundCloud: Tempo matches it there, and the reverse for SoundCloud songs. Matching uses the recording's ISRC code when both services have it. Otherwise it compares title, artist and length, and passes over sped-up, slowed, nightcore, remix, cover and live uploads unless that's what's playing. If a song fails to start on one service (the Spotify app is closed, a rate limit, a SoundCloud track blocked in their country), Tempo switches to the match on the other. The session panel shows where each upcoming song will play from, and **Wrong song?** tries the next-best match.
 
 **Spotify for your friends.** Each friend connects their own Spotify through the setup guide (it opens from the Listen together panel when they join). That avoids the 5-account limit entirely. Alternatively they can use your Client ID if you add their Spotify email under User Management.
 
@@ -255,7 +255,7 @@ render.yaml             One-click relay deploy
 ## Known limitations
 
 - **Spotify** needs Premium (owner and listeners), and the Spotify app open on a device unless you use in-app playback. It can't be bit-perfect *through Tempo*, because the Spotify app does the decoding.
-- **Listen together** matches local files by title and artist. Unusual titles, or a different version of a song, can occasionally match wrong.
+- **Listen together** matches songs across services by ISRC, or else by title, artist and length. Unusual titles can occasionally match the wrong version; **Wrong song?** tries the next one.
 - The macOS and Linux builds are compiled and packaged automatically but haven't been tried on a real Mac or Linux desktop yet.
 - **macOS:** because the app is only ad-hoc signed, macOS asks once after each update whether Tempo can use its saved logins in the Keychain (once per connected service). Click **Always Allow**; choosing **Allow** means it asks again next launch. Bit-perfect playback leaves the output device at the last lossless track's sample rate; other apps are unaffected apart from macOS resampling them.
 - **Linux:** logins go in the Secret Service keyring (GNOME Keyring, KWallet). Without one running, they're kept in a file only your user can read. If the AppImage opens a blank window or fails with an EGL error on a very new distro, use the `.deb` or `.rpm`, which use your system's own WebKitGTK.

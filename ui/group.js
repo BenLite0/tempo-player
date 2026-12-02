@@ -14,7 +14,7 @@ const randomHex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (
 
 // Fields of a track that are safe and useful to share. Never the host's file paths.
 const SHARED = ['id', 'source', 'uri', 'title', 'artist', 'album', 'durationMs', 'link', 'urn', 'permalink',
-  'originalFormat', 'originalPlayable', 'originalLossless', 'access', 'lossless', 'quality'];
+  'originalFormat', 'originalPlayable', 'originalLossless', 'access', 'lossless', 'quality', 'isrc', 'pubArtist'];
 export function shareTrack(t) {
   if (!t) return null;
   const o = {};
@@ -40,6 +40,9 @@ export function cleanShared(t) {
     durationMs: Number.isFinite(+t.durationMs) ? Math.min(Math.max(0, +t.durationMs), 24 * 3600e3) : 0,
     quality: str(t.quality, 60)
   };
+  // Helps listeners find the same recording on their own services.
+  if (typeof t.isrc === 'string' && /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(t.isrc)) o.isrc = t.isrc;
+  if (str(t.pubArtist, 120)) o.pubArtist = str(t.pubArtist, 120);
   if (typeof t.artwork === 'string' && /^https:\/\/[^\s"'<>()\\]{1,500}$/.test(t.artwork)) o.artwork = t.artwork;
   if (typeof t.link === 'string' && /^https:\/\/(open\.spotify\.com|soundcloud\.com)\/[^\s"'<>]{0,300}$/.test(t.link)) o.link = t.link;
   if (t.source === 'spotify') {
@@ -94,7 +97,8 @@ export function parseInvite(text, defaultRelay) {
 export class Group extends EventTarget {
   /**
    * @param player   the Player
-   * @param resolve  async (sharedTrack) => a playable track for this listener, or null
+   * @param resolve  async (sharedTrack, { avoid, reject }) => a playable track for this listener, or
+   *                 null. `avoid`: sources that just failed to play it; `reject`: a match that was wrong.
    */
   constructor(player, resolve) {
     super();
@@ -106,6 +110,16 @@ export class Group extends EventTarget {
     // Host: publish whenever something a listener would notice changes.
     const onChange = () => this.role === 'host' && this._schedulePublish();
     for (const ev of ['track', 'state', 'seeked', 'queue']) player.addEventListener(ev, onChange);
+
+    // Listener: the host's song wouldn't play here (Spotify app closed, rate limit, a SoundCloud
+    // stream that's blocked in this country…). Try it from another service before giving up.
+    player.addEventListener('failed', (e) => {
+      if (this.role !== 'guest' || !this.playingAs || this.unavailable) return;
+      if (e.detail?.track?.id !== this.playingAs.id) return;
+      // Starting a song can fail before the lookup that chose it has finished; handle it after.
+      if (this._resolving) this._failedId = this.playingAs.id;
+      else this.rematch().catch((err) => console.warn('rematch', err));
+    });
   }
 
   _reset() {
@@ -123,6 +137,7 @@ export class Group extends EventTarget {
     this.followKey = null;
     this.unavailable = null;
     this.playingAs = null;
+    this._avoid = new Set(); // sources that failed to play the current song here
     this._resolving = false;
     this.allowSuggestions = true;
     this.allowControl = false;
@@ -486,6 +501,61 @@ export class Group extends EventTarget {
   }
 
   // ---------------------------------------------------------------- guest
+  /**
+   * Plays the host's current song from somewhere else: because it failed to play from where it was
+   * (`reject` false: that whole service is skipped for this song), or because the match was the
+   * wrong song (`reject` true: just that match is). Returns what plays now, or null if nothing else
+   * was found; a wrong match keeps playing rather than going silent.
+   */
+  async rematch({ reject = false } = {}) {
+    const m = this.latest;
+    if (this.role !== 'guest' || !m?.track || this._resolving) return null;
+    const key = this.followKey;
+    const was = this.playingAs;
+    if (!reject && was) {
+      this._avoid.add(was.source);
+      if (this._avoid.size > 3) return null;
+    }
+    this._resolving = true;
+    try {
+      let mine = null;
+      try {
+        mine = await this.resolve(m.track, { avoid: [...this._avoid], reject: reject ? was : null });
+      } catch (e) {
+        console.warn('resolve', e);
+      }
+      if (this.followKey !== key || this.role !== 'guest') return null;
+      if (!mine) {
+        if (!reject) {
+          this.unavailable = m.track;
+          this.playingAs = null;
+          this.player.stopAll();
+          this._emit();
+        }
+        return null;
+      }
+      this.playingAs = mine;
+      this.unavailable = null;
+      this._lastFix = now();
+      this._emit();
+      await this.player.follow(mine, () => this.expected(), this.latest.playing || this.latest.loading);
+      this._lastFix = now();
+      return mine;
+    } finally {
+      this._doneResolving(key);
+    }
+  }
+
+  _doneResolving(key) {
+    if (this.followKey !== key) return;
+    this._resolving = false;
+    const failed = this._failedId;
+    this._failedId = null;
+    if (failed && failed === this.playingAs?.id && !this.unavailable) {
+      this.rematch().catch((err) => console.warn('rematch', err));
+    }
+  }
+
   /** Where the host is right now, in seconds. */
   expected(m = this.latest) {
     if (!m) return 0;
@@ -508,6 +578,8 @@ export class Group extends EventTarget {
     if (m.track.id !== this.followKey) {
       const key = (this.followKey = m.track.id);
       this.unavailable = null;
+      this._avoid = new Set();
+      this._failedId = null;
       this._resolving = true;
       try {
         let mine = null;
@@ -518,6 +590,7 @@ export class Group extends EventTarget {
         }
         if (this.followKey !== key || this.role !== 'guest') return; // host moved on meanwhile
         if (!mine) {
+          this.playingAs = null;
           this.unavailable = m.track;
           p.stopAll();
           this._emit();
@@ -530,7 +603,7 @@ export class Group extends EventTarget {
         await p.follow(mine, () => this.expected(), this.latest.playing || this.latest.loading);
         this._lastFix = now();
       } finally {
-        if (this.followKey === key) this._resolving = false;
+        this._doneResolving(key);
       }
       return;
     }

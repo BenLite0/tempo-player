@@ -360,7 +360,10 @@ input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
 .g-now { display: flex; gap: 12px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px; }
 .g-now .r-art { width: 52px; height: 52px; }
 .g-now .q-title { font-size: 14px; font-weight: 600; }
-.g-via { font-size: 11px; color: var(--accent); margin-top: 3px; }
+.g-via { font-size: 11px; color: var(--accent); margin-top: 3px; line-height: 1.4; }
+.g-via .link-btn { font-size: 11px; color: var(--muted); margin-left: 4px; }
+.m-tag { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; line-height: 15px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); vertical-align: 1px; }
+.m-tag.off { background: color-mix(in srgb, var(--muted) 16%, transparent); color: var(--muted); }
 .g-members { display: flex; flex-direction: column; gap: 2px; }
 .g-member { display: flex; align-items: center; gap: 10px; padding: 6px 8px; font-size: 13px; }
 .g-member small { color: var(--faint); }

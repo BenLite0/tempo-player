@@ -45,6 +45,12 @@ pub struct Track {
     /// How many times it's been played on SoundCloud (when SoundCloud says).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plays: Option<u64>,
+    /// The recording's ISRC, when the uploader (usually a label or distributor) filled it in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub isrc: String,
+    /// The credited artist from the release metadata, when it differs from the uploader's name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pub_artist: String,
 }
 
 #[derive(Serialize)]
@@ -484,7 +490,20 @@ pub(crate) fn norm_track(t: &Value) -> Option<Track> {
         link: t["permalink_url"].as_str().unwrap_or_default().to_string(),
         artist_id: user_urn(&t["user"]),
         plays: t["playback_count"].as_u64(),
+        isrc: isrc_of(t["publisher_metadata"]["isrc"].as_str().or(t["isrc"].as_str())),
+        pub_artist: t["publisher_metadata"]["artist"].as_str().unwrap_or_default().trim().chars().take(120).collect(),
     })
+}
+
+/// A well-formed ISRC (CC-XXX-YY-NNNNN, with or without dashes), uppercased; empty otherwise.
+pub(crate) fn isrc_of(v: Option<&str>) -> String {
+    let s: String = v.unwrap_or_default().chars().filter(|c| *c != '-' && !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
+    let b = s.as_bytes();
+    let ok = b.len() == 12
+        && b[..2].iter().all(u8::is_ascii_alphabetic)
+        && b[2..5].iter().all(u8::is_ascii_alphanumeric)
+        && b[5..].iter().all(u8::is_ascii_digit);
+    if ok { s } else { String::new() }
 }
 
 /// SoundCloud ids end up in API paths, and some arrive from other people (Listen together), so only
@@ -898,4 +917,30 @@ async fn download_stream(app: &AppHandle, st: &AppState, track_id: &str, url: St
         }
     };
     Ok(Stream { data, ext, label })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isrc_is_checked_and_tidied() {
+        assert_eq!(isrc_of(Some("us-um7-23-01234")), "USUM72301234");
+        assert_eq!(isrc_of(Some("GBAYE0601498")), "GBAYE0601498");
+        assert_eq!(isrc_of(Some("GBAYE06014")), "");
+        assert_eq!(isrc_of(Some("12AYE0601498")), "");
+        assert_eq!(isrc_of(Some("GBAYE06014X8")), "");
+        assert_eq!(isrc_of(None), "");
+    }
+
+    #[test]
+    fn tracks_carry_release_metadata() {
+        let t = norm_track(&serde_json::json!({
+            "kind": "track", "id": 5, "title": "Song", "duration": 1000, "user": { "username": "Label", "id": 9 },
+            "publisher_metadata": { "isrc": "USUM72301234", "artist": "Real Artist" }
+        }))
+        .unwrap();
+        assert_eq!(t.isrc, "USUM72301234");
+        assert_eq!(t.pub_artist, "Real Artist");
+    }
 }
