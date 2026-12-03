@@ -267,7 +267,7 @@ const VIEWS = {
     const def = {
       // Albums and playlists sit below the songs, so the list grows only when asked (no endless scroll).
       manualMore: true,
-      kicker: 'SoundCloud artist', title: v.name || 'Artist', tint: 'soundcloud', round: true, refreshHeader: true,
+      kicker: 'SoundCloud artist', title: v.name || 'Artist', tint: 'soundcloud', round: true, refreshHeader: true, filter: false,
       actions: followButton('soundcloud', v.id),
       load: async (cursor) => {
         if (!cursor) {
