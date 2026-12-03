@@ -95,7 +95,7 @@ SoundCloud songs show how many times they've been played on SoundCloud (▸ 1.2M
 
 ## Picking up where you left off
 
-Close Tempo mid-song and it reopens with the same song, paused at the same spot, with the rest of your queue and your shuffle and repeat settings. Press play to continue. This is saved as you listen (`resume.json` in Tempo's data folder). Your own files that have since left your library are dropped from the queue. A Spotify playlist that was playing as a whole (one Tempo can't list) comes back as just the song that was on.
+Close Tempo mid-song and it reopens with the same song, paused at the same spot (if the song was playing through the Spotify app, Tempo pauses it there as it closes), with the rest of your queue and your shuffle and repeat settings. Press play to continue. This is saved as you listen (`resume.json` in Tempo's data folder). Your own files that have since left your library are dropped from the queue. A Spotify playlist that was playing as a whole (one Tempo can't list) comes back as just the song that was on.
 
 ## Playlists
 
@@ -105,9 +105,11 @@ Your Spotify and SoundCloud playlists open from **Playlists** under each service
 
 Artist pages show the artist's genres and tags as chips under their name, from [MusicBrainz](https://musicbrainz.org). Tempo finds the right artist there through the Spotify and SoundCloud links MusicBrainz keeps for artists, or an exact, unambiguous name. Click a tag to see artists with that tag:
 
-- **Most listeners** (default): ordered by ListenBrainz listener counts, fetched for the whole page in one request.
-- **SoundCloud followers**: filled in slowly in the background, one artist about every six seconds, pausing whenever SoundCloud asks Tempo to slow down so playback is never affected. Each artist is looked up once and remembered for a month.
-- **Best match**: how many MusicBrainz users gave the artist that tag.
+- **Best match** (default): how many MusicBrainz users gave the artist that tag, so the artists most associated with the genre come first.
+- **Most listeners**: ordered by ListenBrainz listener counts, fetched for the whole page in one request.
+- **SoundCloud followers**: filled in slowly in the background.
+
+Pictures (the artist's Spotify photo when MusicBrainz links them to Spotify, else their SoundCloud avatar) and SoundCloud follower counts are added in the background, one artist about every four seconds, pausing whenever SoundCloud asks Tempo to slow down so playback is never affected. Each artist is looked up once and remembered for a month.
 
 Click an artist to open their Spotify page (or SoundCloud page if that's what you use). Artists who only exist on SoundCloud often aren't in MusicBrainz, so their pages may show no tags. Everything is cached in `genres.json`; MusicBrainz and ListenBrainz each get at most one request a second. Genres and tags are from MusicBrainz under CC BY-NC-SA 3.0.
 

@@ -730,6 +730,35 @@ pub async fn skip(st: &AppState, forward: bool, device_id: Option<String>) -> Re
 pub async fn resume(st: &AppState, device_id: Option<String>) -> Result<(), String> {
     api(st, reqwest::Method::PUT, "/me/player/play", &dev(&device_id), None).await.map(|_| ())
 }
+/// Whether Tempo has Spotify playing right now, and on which device: told by the UI, so that
+/// closing Tempo can pause the Spotify app instead of leaving it playing on its own.
+static PLAYING_HERE: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+
+pub fn set_playing_here(playing: bool, device_id: Option<String>) {
+    *PLAYING_HERE.lock().unwrap() = playing.then_some(device_id.filter(|d| !d.is_empty() && d.len() <= 100));
+}
+
+/// Tempo is closing: pause what it was playing on Spotify (waits at most 2 seconds).
+pub fn pause_on_exit(st: &AppState) {
+    let Some(device) = PLAYING_HERE.lock().unwrap().take() else { return };
+    let done = tauri::async_runtime::block_on(tokio::time::timeout(std::time::Duration::from_secs(2), pause(st, device)));
+    if let Ok(Err(e)) = done {
+        log::warn!("pausing Spotify on exit: {e}");
+    }
+}
+
+/// An artist's picture (the medium size), for genre pages.
+pub async fn artist_image(st: &AppState, id: &str) -> Result<Option<String>, String> {
+    if id.is_empty() || id.len() > 40 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("Not a Spotify artist".into());
+    }
+    let v = api(st, reqwest::Method::GET, &format!("/artists/{id}"), &[], None).await?;
+    let imgs = v["images"].as_array().cloned().unwrap_or_default();
+    // Images come largest first; the middle one (~320 px) suits a tile.
+    let pick = imgs.get(1).or(imgs.first());
+    Ok(pick.and_then(|i| i["url"].as_str()).filter(|u| u.starts_with("https://")).map(String::from))
+}
+
 pub async fn pause(st: &AppState, device_id: Option<String>) -> Result<(), String> {
     api(st, reqwest::Method::PUT, "/me/player/pause", &dev(&device_id), None).await.map(|_| ())
 }

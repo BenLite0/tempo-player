@@ -1449,9 +1449,9 @@ async function showTagChips(source, id, name, link) {
   );
 }
 
-let tagSort = 'listeners';
+let tagSort = 'match'; // how strongly people tagged them: a better fit than raw popularity
 let tagPage = null; // { name, artists }
-const TAG_SORTS = [['listeners', 'Most listeners'], ['followers', 'SoundCloud followers'], ['match', 'Best match']];
+const TAG_SORTS = [['match', 'Best match'], ['listeners', 'Most listeners'], ['followers', 'SoundCloud followers']];
 const tagOrder = {
   listeners: (a, b) => (b.listeners ?? -1) - (a.listeners ?? -1) || b.votes - a.votes,
   followers: (a, b) => (b.scFollowers ?? -1) - (a.scFollowers ?? -1) || (b.listeners ?? -1) - (a.listeners ?? -1),
@@ -1467,9 +1467,6 @@ function tagView(name) {
     actions: sortButtons(),
     load: async () => {
       tagPage = { name, artists: await api.genres.tagArtists(name) };
-      // ListenBrainz unreachable: order by how strongly people tagged them instead.
-      if (tagSort === 'listeners' && !tagPage.artists.some((a) => a.listeners != null)) tagSort = 'match';
-      $('#view-header .vh-actions')?.querySelectorAll('[data-action="tag-sort"]').forEach((b) => b.classList.toggle('on', b.dataset.sort === tagSort));
       return { tracks: [], next: null };
     },
     empty: ' ',
@@ -1482,18 +1479,21 @@ function tagGrid() {
   if (!tagPage) return '';
   const list = [...tagPage.artists].sort(tagOrder[tagSort]);
   if (!list.length) return `<div class="empty">${I.wave}<h3>No artists with this tag yet</h3><p>MusicBrainz doesn't have artists tagged “${esc(tagPage.name)}”.</p></div>`;
-  const waiting = state.sc.connected ? list.filter((a) => a.scFollowers == null && a.scUrn == null).length : 0;
+  const waiting = list.filter((a) => a.pending).length;
   const tile = (a) => {
     const initials = a.name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
     const tint = TILE_TINTS[[...a.mbid].reduce((h, c) => h + c.charCodeAt(0), 0) % TILE_TINTS.length];
     const sub = [a.listeners != null ? `${compact.format(a.listeners)} listeners` : '', a.scFollowers != null ? `${compact.format(a.scFollowers)} on SoundCloud` : '']
       .filter(Boolean).join(' · ') || a.note || '';
+    const art = a.image
+      ? `<div class="tile-art round" style="background-image:${cssUrl(a.image)}"></div>`
+      : `<div class="tile-art round initials" style="background:${tint}">${esc(initials)}</div>`;
     return `<button class="tile" data-tag-artist="${esc(a.mbid)}" data-name="${esc(a.name)}">
-      <div class="tile-art round initials" style="background:${tint}">${esc(initials)}</div>
+      ${art}
       <div class="tile-title">${esc(a.name)}</div><div class="tile-sub">${esc(sub)}</div></button>`;
   };
   return `<section class="cards"><h3>${list.length} artists</h3>
-      ${waiting ? `<p class="tag-note">Adding SoundCloud follower counts in the background, a few a minute: ${list.length - waiting} of ${list.length} so far.</p>` : ''}
+      ${waiting ? `<p class="tag-note">Adding pictures${state.sc.connected ? ' and SoundCloud follower counts' : ''} in the background, about one artist every 4 seconds: ${list.length - waiting} of ${list.length} so far.</p>` : ''}
       <div class="card-grid">${list.map(tile).join('')}</div></section>
     <p class="tag-credit">Genres and tags from <a data-href="https://musicbrainz.org/tag/${encodeURIComponent(tagPage.name)}">MusicBrainz</a> (CC BY-NC-SA 3.0). Listener counts from ListenBrainz; follower counts from SoundCloud.</p>`;
 }
@@ -1514,9 +1514,9 @@ const openTagArtist = guard(async (mbid, name) => {
 
 // A follower count arrived: update the open genre page (at most once a second).
 let tagRedraw = 0;
-listen('genres://sc', ({ mbid, urn, followers } = {}) => {
+listen('genres://sc', ({ mbid, urn, followers, image } = {}) => {
   const a = tagPage?.artists.find((x) => x.mbid === mbid);
-  if (a) Object.assign(a, { scFollowers: followers ?? null, scUrn: urn ?? '' });
+  if (a) Object.assign(a, { scFollowers: followers ?? null, scUrn: urn ?? '', image: image || null, pending: false });
   if (state.view.type !== 'tag' || tagRedraw) return;
   tagRedraw = setTimeout(() => {
     tagRedraw = 0;
@@ -2812,6 +2812,18 @@ function setupSpotify() {
     draw();
   });
 }
+
+// Closing Tempo pauses Spotify if Tempo has it playing (the Spotify app would play on otherwise).
+let spHere = '';
+function reportSpotifyPlaying() {
+  const on = player.mode === 'spotify' && player.playing;
+  const dev = on ? player._sp?.deviceId || null : null;
+  const key = on ? `on|${dev}` : 'off';
+  if (key === spHere) return;
+  spHere = key;
+  api.spotify.playingHere(on, dev).catch(() => {});
+}
+for (const ev of ['state', 'track']) player.addEventListener(ev, reportSpotifyPlaying);
 
 // ---------------------------------------------------------------- where you left off
 // The queue, the song in it and how far in are saved as you listen, and put back (paused) when

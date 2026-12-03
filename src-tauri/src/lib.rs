@@ -167,6 +167,12 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // Closing Tempo while it plays through the Spotify app: pause it there too.
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                spotify::pause_on_exit(&window.app_handle().state::<state::AppState>());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::settings_get,
             commands::settings_set,
@@ -199,6 +205,7 @@ pub fn run() {
             commands::sp_album,
             commands::sp_skip,
             commands::sp_pause,
+            commands::sp_playing_here,
             commands::sp_seek,
             commands::sp_volume,
             commands::sp_state,

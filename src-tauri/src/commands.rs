@@ -327,6 +327,10 @@ pub async fn sp_pause(state: State<'_, AppState>, device_id: Option<String>) -> 
     spotify::pause(&state, device_id).await
 }
 #[tauri::command]
+pub fn sp_playing_here(playing: bool, device_id: Option<String>) {
+    spotify::set_playing_here(playing, device_id)
+}
+#[tauri::command]
 pub async fn sp_seek(state: State<'_, AppState>, ms: u64, device_id: Option<String>) -> R<()> {
     spotify::seek(&state, ms, device_id).await
 }

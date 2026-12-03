@@ -5,9 +5,11 @@
 //!   Its tag data is CC BY-NC-SA 3.0: the UI credits it wherever it shows it.
 //! - ListenBrainz gives listener counts for a whole page of artists in one request, so a genre
 //!   page has an order straight away.
-//! - SoundCloud follower counts are filled in afterwards, slowly, in the background: one artist
-//!   every few seconds, pausing whenever SoundCloud has asked Tempo to slow down, so playback
-//!   never waits on it. Each artist is looked up once and remembered.
+//! - Pictures and SoundCloud follower counts are filled in afterwards, slowly, in the
+//!   background: one artist every few seconds, pausing whenever SoundCloud has asked Tempo to slow
+//!   down, so playback never waits on it. The picture is the artist's Spotify photo when
+//!   MusicBrainz links them to Spotify, else their SoundCloud avatar. Each artist is looked up
+//!   once and remembered.
 //!
 //! Everything is cached in `genres.json`. MusicBrainz and ListenBrainz each get at most one
 //! request a second, with a User-Agent naming Tempo, as both services ask.
@@ -32,7 +34,7 @@ const TAGS_FOR: u64 = 14 * DAY;
 const PAGE_FOR: u64 = 7 * DAY;
 const SC_FOR: u64 = 30 * DAY;
 /// Gap between background SoundCloud lookups (each is one MusicBrainz and one SoundCloud request).
-const FILL_GAP: Duration = Duration::from_secs(6);
+const FILL_GAP: Duration = Duration::from_secs(4);
 const MAX_PAGES: usize = 200;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -55,6 +57,8 @@ pub struct Links {
 pub struct ScHit {
     pub urn: String,
     pub followers: Option<u64>,
+    #[serde(default)]
+    pub image: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -74,6 +78,11 @@ pub struct TagArtist {
     pub sc_followers: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sc_urn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Picture or follower count still being looked up in the background.
+    #[serde(default)]
+    pub pending: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -85,6 +94,9 @@ struct Cache {
     links: HashMap<String, (Links, u64)>,
     /// MBID -> their SoundCloud profile, or None when none was found.
     sc: HashMap<String, (Option<ScHit>, u64)>,
+    /// MBID -> their picture, or None when none was found.
+    #[serde(default)]
+    pics: HashMap<String, (Option<String>, u64)>,
 }
 
 pub struct Genres {
@@ -182,6 +194,8 @@ fn tag_artists_of(v: &Value, tag: &str) -> Vec<TagArtist> {
                 listens: None,
                 sc_followers: None,
                 sc_urn: None,
+                image: None,
+                pending: false,
             })
         })
         .collect()
@@ -369,17 +383,25 @@ impl Genres {
                 list
             }
         };
-        // Follower counts found so far, and the rest queued, this page's top artists first.
+        // Pictures and follower counts found so far; the rest are queued, top of the page first.
+        let sc_on = crate::scweb::active(st) || st.tokens.get("soundcloud").is_some();
+        let sp_on = st.tokens.get("spotify").is_some();
         let mut missing = vec![];
         {
             let c = self.cache.lock().unwrap();
             for a in &mut list {
-                match c.sc.get(&a.mbid) {
-                    Some((hit, at)) if fresh(*at, SC_FOR) => {
-                        a.sc_followers = hit.as_ref().and_then(|h| h.followers);
-                        a.sc_urn = hit.as_ref().map(|h| h.urn.clone());
-                    }
-                    _ => missing.push((a.mbid.clone(), a.name.clone())),
+                let sc = c.sc.get(&a.mbid).filter(|(_, at)| fresh(*at, SC_FOR));
+                if let Some((hit, _)) = sc {
+                    a.sc_followers = hit.as_ref().and_then(|h| h.followers);
+                    a.sc_urn = hit.as_ref().map(|h| h.urn.clone());
+                }
+                let pic = c.pics.get(&a.mbid).filter(|(_, at)| fresh(*at, SC_FOR));
+                if let Some((img, _)) = pic {
+                    a.image = img.clone();
+                }
+                a.pending = (sc_on && sc.is_none()) || ((sc_on || sp_on) && pic.is_none());
+                if a.pending {
+                    missing.push((a.mbid.clone(), a.name.clone()));
                 }
             }
         }
@@ -428,15 +450,53 @@ impl Genres {
         Ok(json!({ "spotify": l.spotify, "soundcloud": sc }))
     }
 
-    /// One background lookup: an artist's SoundCloud profile and follower count.
-    async fn sc_lookup(&self, st: &AppState, mbid: &str, name: &str) -> Result<Option<ScHit>, String> {
+    /// Whether an artist still needs a picture or follower count looked up.
+    fn needs_extras(&self, mbid: &str, sc_on: bool, sp_on: bool) -> bool {
+        let c = self.cache.lock().unwrap();
+        let sc = c.sc.get(mbid).is_some_and(|(_, at)| fresh(*at, SC_FOR));
+        let pic = c.pics.get(mbid).is_some_and(|(_, at)| fresh(*at, SC_FOR));
+        (sc_on && !sc) || ((sc_on || sp_on) && !pic)
+    }
+
+    /// One background lookup: an artist's SoundCloud profile and follower count, and picture.
+    async fn extras(&self, st: &AppState, mbid: &str, name: &str) -> Result<Value, String> {
+        let sc_on = crate::scweb::active(st) || st.tokens.get("soundcloud").is_some();
+        let sp_on = st.tokens.get("spotify").is_some();
+        let (have_sc, have_pic) = {
+            let c = self.cache.lock().unwrap();
+            (
+                c.sc.get(mbid).filter(|(_, at)| fresh(*at, SC_FOR)).map(|(h, _)| h.clone()),
+                c.pics.get(mbid).is_some_and(|(_, at)| fresh(*at, SC_FOR)),
+            )
+        };
         let l = self.links(st, mbid).await?;
-        let hit = crate::soundcloud::find_user(st, l.soundcloud.as_deref(), name)
-            .await?
-            .and_then(|p| Some(ScHit { urn: p["id"].as_str().filter(|u| !u.is_empty())?.to_string(), followers: p["followers"].as_u64() }));
-        self.cache.lock().unwrap().sc.insert(mbid.to_string(), (hit.clone(), now_ms()));
+        let sc = match have_sc {
+            Some(h) => h,
+            None if sc_on => {
+                let hit = crate::soundcloud::find_user(st, l.soundcloud.as_deref(), name).await?.and_then(|p| {
+                    Some(ScHit {
+                        urn: p["id"].as_str().filter(|u| !u.is_empty())?.to_string(),
+                        followers: p["followers"].as_u64(),
+                        image: p["artwork"].as_str().filter(|u| u.starts_with("https://")).map(String::from),
+                    })
+                });
+                self.cache.lock().unwrap().sc.insert(mbid.to_string(), (hit.clone(), now_ms()));
+                hit
+            }
+            None => None,
+        };
+        if !have_pic {
+            // Spotify's photo when they're linked to Spotify; else their SoundCloud avatar.
+            let mut img = None;
+            if let (Some(id), true) = (l.spotify.as_deref(), sp_on) {
+                img = crate::spotify::artist_image(st, id).await.ok().flatten();
+            }
+            let img = img.or_else(|| sc.as_ref().and_then(|h| h.image.clone()));
+            self.cache.lock().unwrap().pics.insert(mbid.to_string(), (img, now_ms()));
+        }
         self.save();
-        Ok(hit)
+        let image = self.cache.lock().unwrap().pics.get(mbid).and_then(|(i, _)| i.clone());
+        Ok(json!({ "mbid": mbid, "urn": sc.as_ref().map(|h| h.urn.clone()), "followers": sc.and_then(|h| h.followers), "image": image }))
     }
 }
 
@@ -450,26 +510,26 @@ pub fn start_fill(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let st = app.state::<AppState>();
         loop {
-            let signed_in = crate::scweb::active(&st) || st.tokens.get("soundcloud").is_some();
-            if !signed_in {
+            let sc_on = crate::scweb::active(&st) || st.tokens.get("soundcloud").is_some();
+            if !sc_on && st.tokens.get("spotify").is_none() {
                 st.genres.queue.lock().unwrap().clear();
                 break;
             }
             // SoundCloud asked Tempo to slow down: playback comes first, wait it out.
-            if crate::soundcloud::check_backoff().is_err() {
+            if sc_on && crate::soundcloud::check_backoff().is_err() {
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 continue;
             }
             let next = st.genres.queue.lock().unwrap().pop_front();
             let Some((mbid, name)) = next else { break };
-            if st.genres.cache.lock().unwrap().sc.get(&mbid).is_some_and(|(_, at)| fresh(*at, SC_FOR)) {
+            if !st.genres.needs_extras(&mbid, sc_on, st.tokens.get("spotify").is_some()) {
                 continue;
             }
-            match st.genres.sc_lookup(&st, &mbid, &name).await {
-                Ok(hit) => {
-                    let _ = app.emit("genres://sc", json!({ "mbid": mbid, "urn": hit.as_ref().map(|h| h.urn.clone()), "followers": hit.and_then(|h| h.followers) }));
+            match st.genres.extras(&st, &mbid, &name).await {
+                Ok(found) => {
+                    let _ = app.emit("genres://sc", found);
                 }
-                Err(e) => log::warn!("SoundCloud followers for {name}: {e}"),
+                Err(e) => log::warn!("picture/followers for {name}: {e}"),
             }
             tokio::time::sleep(FILL_GAP).await;
         }

@@ -55,6 +55,7 @@ export const api = {
     playContext: (deviceId, contextUri, shuffle, offset) => invoke('sp_play_context', { deviceId, contextUri, shuffle, offset }),
     skip: (forward, deviceId) => invoke('sp_skip', { forward, deviceId }),
     pause: (deviceId) => invoke('sp_pause', { deviceId }),
+    playingHere: (playing, deviceId) => invoke('sp_playing_here', { playing, deviceId }),
     seek: (ms, deviceId) => invoke('sp_seek', { ms: Math.max(0, Math.round(ms)), deviceId }),
     volume: (percent, deviceId) => invoke('sp_volume', { percent: Math.round(percent), deviceId }),
     state: () => invoke('sp_state'),
