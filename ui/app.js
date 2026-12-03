@@ -2531,6 +2531,45 @@ function setupSpotify() {
   });
 }
 
+// ---------------------------------------------------------------- where you left off
+// The queue, the song in it and how far in are saved as you listen, and put back (paused) when
+// Tempo starts: press play to continue.
+let resumeReady = false;
+async function restoreSession() {
+  try {
+    const r = await api.resume.get();
+    if (!r?.queue?.length) return;
+    const cur = r.queue[r.index]?.id;
+    // Your own files come from the library as it is now; ones that are gone are left out.
+    const queue = r.queue.map(restoreMixTrack).filter((t) => t.source !== 'local' || t.playable !== false);
+    let index = queue.findIndex((t) => t.id === cur);
+    let position = r.position;
+    if (index < 0) {
+      index = Math.min(Math.max(0, r.index), queue.length - 1);
+      position = 0;
+    }
+    player.restore({ ...r, queue, index, position });
+  } catch (e) {
+    console.warn('resume', e);
+  } finally {
+    resumeReady = true;
+  }
+}
+
+let resumeTimer = 0;
+function saveSession(delay = 1500) {
+  if (!resumeReady) return;
+  clearTimeout(resumeTimer);
+  resumeTimer = setTimeout(() => {
+    const snap = player.snapshot();
+    if (snap) api.resume.set(snap).catch((e) => console.warn('resume save', e));
+  }, delay);
+}
+for (const ev of ['queue', 'track', 'modes', 'state', 'seeked']) player.addEventListener(ev, () => saveSession());
+// The position, every so often while playing (unchanged saves don't touch the disk).
+setInterval(() => player.playing && saveSession(0), 15_000);
+window.addEventListener('pagehide', () => saveSession(0));
+
 // ---------------------------------------------------------------- keyboard
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input, textarea')) return;
@@ -2555,6 +2594,7 @@ document.addEventListener('keydown', (e) => {
   setRange(vol, vol.value, 100);
   state.local = (await api.library.list()).map(localNorm);
   state.mixes = await api.mixes.list().catch(() => []);
+  await restoreSession();
   renderAutoplayButton();
   go({ type: 'local' });
   player.spotifyMode = state.settings.spotifyPlayback === 'tempo' && inAppSupported() ? 'tempo' : 'app';

@@ -639,6 +639,16 @@ pub fn stats_reset(state: State<'_, AppState>) -> R<()> {
     state.stats.reset()
 }
 
+// ---------------- Where you left off ----------------
+#[tauri::command]
+pub fn resume_get(state: State<'_, AppState>) -> crate::resume::Resume {
+    state.resume.get()
+}
+#[tauri::command]
+pub fn resume_set(state: State<'_, AppState>, resume: crate::resume::Resume) -> R<()> {
+    state.resume.set(resume)
+}
+
 // ---------------- Likes (Spotify Liked Songs, SoundCloud likes) ----------------
 
 /// Whether a track is liked: true/false, or null when it can't be told (e.g. not signed in).

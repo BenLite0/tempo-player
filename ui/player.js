@@ -132,6 +132,36 @@ export class Player extends EventTarget {
     this._emit('track');
   }
 
+  // ---------- where you left off ----------
+  /** What to save so the next start can pick up here (null in a listening session as a guest). */
+  snapshot() {
+    if (this.locked) return null;
+    return {
+      // A stand-in copy is saved as the song you chose; it's looked up again when it plays.
+      queue: this.queue.map((t) => t._copyOf || t),
+      index: this.index,
+      position: Math.floor(this.livePosition()),
+      shuffle: this.shuffle,
+      repeat: this.repeat
+    };
+  }
+  /** Puts back a saved queue, paused at the saved spot: press play to continue. */
+  restore({ queue, index, position, shuffle, repeat }) {
+    if (this.locked || this.current || !queue?.length) return;
+    this.queue = queue;
+    this.index = Math.min(Math.max(0, index), queue.length - 1);
+    this.shuffle = !!shuffle;
+    this.repeat = ['off', 'all', 'one'].includes(repeat) ? repeat : 'off';
+    const t = this.current;
+    this.duration = (t.durationMs || 0) / 1000;
+    const pos = this.duration ? Math.min(position || 0, Math.max(0, this.duration - 5)) : position || 0;
+    this._setClock(pos);
+    this._emitTime(pos, this.duration);
+    this._emit('queue');
+    this._emit('modes');
+    this._emit('track');
+  }
+
   // ---------- queue ----------
   setQueue(tracks, start = 0) {
     if (this.locked) return;
@@ -277,7 +307,9 @@ export class Player extends EventTarget {
       this._setClock(this.position);
       this._setPlaying(!this.playing);
     } else {
-      this.playAt(this.index);
+      // Nothing loaded yet: a restored session picks up where it left off.
+      const at = this.position;
+      this.playAt(this.index, at > 1 ? { startSecFn: () => at } : {});
     }
   }
 

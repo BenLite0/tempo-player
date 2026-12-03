@@ -90,6 +90,10 @@ export const api = {
     clear: () => invoke('history_clear')
   },
 
+  resume: {
+    get: () => invoke('resume_get'),
+    set: (resume) => invoke('resume_set', { resume })
+  },
   stats: {
     get: () => invoke('stats_get'),
     add: (source, secs) => invoke('stats_add', { source, secs }),
