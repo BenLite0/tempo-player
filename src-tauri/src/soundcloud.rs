@@ -521,6 +521,55 @@ pub async fn followings(st: &AppState) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
+/// "2026/11/20 18:00:00 +0000" (official API) or "2026-11-20T18:00:00Z" (website) → "2026-11-20".
+pub(crate) fn upload_date(s: Option<&str>) -> String {
+    s.unwrap_or_default().get(..10).unwrap_or_default().replace('/', "-")
+}
+
+/// New uploads from the people you follow, newest first, back to `since` (YYYY-MM-DD). Each is
+/// `{ date, user: {id, name}, track }` or, for an album or EP (website mode only), `{ date, user, set }`.
+/// Reposts aren't included: only what people upload themselves.
+pub(crate) async fn followed_uploads(st: &AppState, since: &str) -> Result<Vec<Value>, String> {
+    if crate::scweb::active(st) {
+        return crate::scweb::followed_uploads(st, since).await;
+    }
+    if st.tokens.get("soundcloud").is_none() {
+        return Err("Sign in to SoundCloud to see new uploads from people you follow.".into());
+    }
+    let mut out = vec![];
+    let mut next: Option<String> = None;
+    for _ in 0..8 {
+        let v = match &next {
+            Some(url) => get(st, url, &[]).await?,
+            None => {
+                get(
+                    st,
+                    "/me/followings/tracks",
+                    &[("limit", "50".into()), ("linked_partitioning", "true".into()), ("access", "playable,preview,blocked".into())],
+                )
+                .await?
+            }
+        };
+        let items = if v.is_array() { v.as_array().cloned().unwrap_or_default() } else { v["collection"].as_array().cloned().unwrap_or_default() };
+        let mut older = false;
+        for t in &items {
+            let date = upload_date(t["created_at"].as_str());
+            if date.len() != 10 || date.as_str() < since {
+                older = true;
+                continue;
+            }
+            if let Some(tr) = norm_track(t) {
+                out.push(json!({ "date": date, "user": { "id": user_urn(&t["user"]), "name": t["user"]["username"] }, "track": tr }));
+            }
+        }
+        next = v["next_href"].as_str().map(String::from);
+        if older || next.is_none() || items.is_empty() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 /// Finds an artist's SoundCloud profile: from their profile link when known, otherwise the
 /// account whose name matches exactly (the most-followed one, so fan pages lose out).
 pub async fn find_user(st: &AppState, url: Option<&str>, name: &str) -> Result<Option<Value>, String> {

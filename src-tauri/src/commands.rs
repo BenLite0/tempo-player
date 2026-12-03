@@ -68,6 +68,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "discordSkipSpotify",
         "discordHideLocal",
         "discordListeningTime",
+        "radarFeatures",
     ];
     let before = state.settings();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
@@ -104,6 +105,9 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
             &saved.soundcloud_loudness,
             saved.soundcloud_loudness_trim,
         ));
+    }
+    if saved.radar_features != before.radar_features {
+        crate::radar::start(&app);
     }
     let _ = app.emit("settings://changed", ());
     Ok(())
@@ -669,6 +673,30 @@ pub async fn genres_tag_artists(app: AppHandle, state: State<'_, AppState>, tag:
 #[tauri::command]
 pub async fn genres_open(state: State<'_, AppState>, mbid: String, name: String) -> R<Value> {
     state.genres.locate(&state, &mbid, &name).await
+}
+
+// ---------------- Release Radar ----------------
+/// What Release Radar shows; also starts a background check if one is due.
+#[tauri::command]
+pub fn radar_get(app: AppHandle, state: State<'_, AppState>, check: Option<bool>) -> Value {
+    if check == Some(true) {
+        crate::radar::start(&app);
+    }
+    let features = state.settings().radar_features;
+    let mut v = state.radar.view(features);
+    v["unseen"] = json!(state.radar.unseen(features));
+    v
+}
+/// Release Radar was opened: what's there now isn't new anymore.
+#[tauri::command]
+pub fn radar_seen(state: State<'_, AppState>) {
+    state.radar.mark_seen();
+}
+/// Check everything again now.
+#[tauri::command]
+pub fn radar_refresh(app: AppHandle, state: State<'_, AppState>) {
+    state.radar.reset();
+    crate::radar::start(&app);
 }
 
 // ---------------- Where you left off ----------------

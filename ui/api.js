@@ -116,6 +116,12 @@ export const api = {
     open: (mbid, name) => invoke('genres_open', { mbid, name })
   },
 
+  radar: {
+    get: (check = false) => invoke('radar_get', { check }),
+    seen: () => invoke('radar_seen'),
+    refresh: () => invoke('radar_refresh')
+  },
+
   follows: {
     status: (source, id) => invoke('follow_status', { source, id }),
     set: (source, id, follow) => invoke('follow_set', { source, id, follow }),

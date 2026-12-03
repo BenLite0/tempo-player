@@ -119,6 +119,16 @@ With the Discord desktop app running on the same computer, Tempo shows what you'
 
 **Settings → Discord** turns it off, chooses whether your status line shows the song's title or "Listening to Tempo", shows your total listening time when people hover the Tempo logo, leaves Spotify songs to Spotify's own status (turn this on if your Spotify account is connected to Discord, so they don't show twice), and can leave your own files out.
 
+## Release Radar
+
+**Discover → Release Radar** shows what the artists you follow have put out lately, and what's coming:
+
+- **Out now:** the last 8 weeks of releases, grouped by week. Albums, EPs and singles from the artists you follow on Spotify, and new uploads (songs, plus albums and EPs in website mode) from the people you follow on SoundCloud. Reposts aren't included. **Include features** adds songs where they're featured and compilations they're on.
+- **Coming soon:** upcoming albums, EPs and singles with a countdown, up to 90 days ahead, from ListenBrainz's list of fresh releases (MusicBrainz data, free, no account). Volunteers add these, so big announced albums usually show up and smaller artists often don't; everything appears under Out now once it's released. Once an upcoming album is out on Spotify or SoundCloud, its countdown card is replaced by the playable one.
+- **New** marks releases you haven't played, from History. An album whose songs you've partly heard says how many are new ("8 of 10 songs new"), and one that collects earlier singles names them ("Includes … out earlier as singles"). Click a single or a SoundCloud upload to play it, or an album to open it.
+
+Tempo checks once a day in the background, one artist every couple of seconds, and waits whenever Spotify or SoundCloud asks it to slow down, so it never gets in the way of playback. The first check can take a few minutes if you follow a lot of artists; **Check now** starts a new one. Matching followed artists to upcoming releases looks each artist up on MusicBrainz once (saved for a month), in the same one-request-a-second queue as genre tags. Everything is saved in `radar.json`. Spotify's own countdown pages and pre-saves aren't available to apps like Tempo.
+
 ## Following artists
 
 Artist pages have a **Follow** button for both Spotify and SoundCloud, and the sidebar lists who you follow under **Following**, for each service. Click an artist there to open their page. Spotify logins from before this feature need one reconnect (Settings → Spotify) so Tempo is allowed to follow for you.

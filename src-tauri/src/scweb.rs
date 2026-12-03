@@ -775,6 +775,47 @@ pub async fn followings(st: &AppState) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
+/// New uploads (songs, albums and EPs) from the people you follow, from your SoundCloud stream,
+/// newest first, back to `since` (YYYY-MM-DD). Reposts are left out.
+pub(crate) async fn followed_uploads(st: &AppState, since: &str) -> Result<Vec<Value>, String> {
+    me_id(st).await?; // signed in
+    let mut url = "/stream?limit=50&linked_partitioning=1".to_string();
+    let mut out = vec![];
+    for _ in 0..8 {
+        let v = get(st, &url).await?;
+        let items = v["collection"].as_array().cloned().unwrap_or_default();
+        let mut older = false;
+        for it in &items {
+            let date = crate::soundcloud::upload_date(it["created_at"].as_str());
+            if date.len() != 10 || date.as_str() < since {
+                older = true;
+                continue;
+            }
+            match it["type"].as_str() {
+                Some("track") => {
+                    if let Some(tr) = norm(&it["track"]) {
+                        let u = &it["track"]["user"];
+                        out.push(json!({ "date": date, "user": { "id": crate::soundcloud::user_urn(u), "name": u["username"] }, "track": tr }));
+                    }
+                }
+                Some("playlist") => {
+                    let p = &it["playlist"];
+                    if let Some(card) = crate::soundcloud::playlist_card(p).filter(|c| c["type"] == "album") {
+                        let u = &p["user"];
+                        out.push(json!({ "date": date, "user": { "id": crate::soundcloud::user_urn(u), "name": u["username"] }, "set": card, "link": p["permalink_url"], "setType": p["set_type"] }));
+                    }
+                }
+                _ => {} // reposts and anything else
+            }
+        }
+        match v["next_href"].as_str() {
+            Some(n) if !older && !items.is_empty() => url = n.to_string(),
+            _ => break,
+        }
+    }
+    Ok(out)
+}
+
 /// Picks the best plain (non-DRM, full-length) stream and resolves it to a playable URL.
 /// Returns (url, quality label).
 pub async fn stream_url(st: &AppState, urn: &str) -> Result<(String, String), String> {

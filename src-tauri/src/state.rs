@@ -22,6 +22,7 @@ pub struct AppState {
     pub stats: StatsStore,
     pub resume: ResumeStore,
     pub genres: crate::genres::Genres,
+    pub radar: crate::radar::Radar,
     pub group: GroupState,
     pub engine: Engine,
     pub cache_dir: PathBuf,
@@ -43,6 +44,7 @@ impl AppState {
         stats: StatsStore,
         resume: ResumeStore,
         genres: crate::genres::Genres,
+        radar: crate::radar::Radar,
         engine: Engine,
         cache_dir: PathBuf,
     ) -> Self {
@@ -58,6 +60,7 @@ impl AppState {
             stats,
             resume,
             genres,
+            radar,
             group: GroupState::default(),
             engine,
             cache_dir,

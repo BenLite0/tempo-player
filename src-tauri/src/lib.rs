@@ -4,6 +4,7 @@ mod group;
 mod history;
 mod discord;
 mod genres;
+mod radar;
 mod resume;
 mod stats;
 mod hls;
@@ -142,11 +143,13 @@ pub fn run() {
                 stats::StatsStore::open(&data_dir),
                 resume::ResumeStore::open(&data_dir),
                 genres::Genres::open(&data_dir),
+                radar::Radar::open(&data_dir),
                 engine,
                 cache_dir,
             ));
 
             scweb::init(app.handle());
+            radar::schedule(app.handle());
 
             // tempo://join?... invite links
             #[cfg(any(windows, target_os = "linux"))]
@@ -248,6 +251,9 @@ pub fn run() {
             commands::genres_artist_tags,
             commands::genres_tag_artists,
             commands::genres_open,
+            commands::radar_get,
+            commands::radar_seen,
+            commands::radar_refresh,
             commands::resume_get,
             commands::resume_set,
             commands::like_status,

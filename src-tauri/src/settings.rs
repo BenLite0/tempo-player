@@ -59,6 +59,8 @@ pub struct Settings {
     pub discord_hide_local: bool,
     /// Your total listening time, when hovering the Tempo logo.
     pub discord_listening_time: bool,
+    /// Release Radar also shows songs where the artists you follow are featured, and compilations.
+    pub radar_features: bool,
 }
 
 impl Default for Settings {
@@ -95,6 +97,7 @@ impl Default for Settings {
             discord_skip_spotify: false,
             discord_hide_local: false,
             discord_listening_time: true,
+            radar_features: false,
         }
     }
 }

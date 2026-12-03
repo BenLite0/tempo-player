@@ -547,6 +547,29 @@ pub async fn followed_artists(st: &AppState) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
+/// One page of an artist's releases of one kind ("album", "single", "appears_on" or
+/// "compilation"), newest first. Small pages: Release Radar only needs the latest few.
+pub(crate) async fn artist_releases(st: &AppState, id: &str, group: &str, offset: u32) -> Result<Value, String> {
+    api(
+        st,
+        reqwest::Method::GET,
+        &format!("/artists/{}/albums", enc(id)),
+        &[("include_groups", group.into()), ("limit", "5".into()), ("offset", offset.to_string())],
+        None,
+    )
+    .await
+}
+
+/// Spotify asked Tempo to slow down and the wait isn't over (background work waits it out).
+pub(crate) fn busy() -> bool {
+    backoff_left().is_some()
+}
+
+/// Connected, with permission to see the artists you follow.
+pub(crate) fn can_read_follows(st: &AppState) -> bool {
+    st.tokens.get("spotify").is_some_and(|t| has_scope(&t, "user-follow-read"))
+}
+
 /// Whether a track is in Liked Songs.
 pub async fn is_liked(st: &AppState, id: &str) -> Result<bool, String> {
     let uri = track_uri(id)?;

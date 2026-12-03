@@ -26,7 +26,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const MB: &str = "https://musicbrainz.org/ws/2";
 const LB: &str = "https://api.listenbrainz.org/1";
-const UA: &str = concat!("Tempo/", env!("CARGO_PKG_VERSION"), " ( https://github.com/BenLite0/tempo-player )");
+pub(crate) const UA: &str = concat!("Tempo/", env!("CARGO_PKG_VERSION"), " ( https://github.com/BenLite0/tempo-player )");
 const DAY: u64 = 86_400_000;
 /// How long each kind of answer is trusted.
 const IDS_FOR: u64 = 30 * DAY;
@@ -298,7 +298,7 @@ impl Genres {
 
     /// The MusicBrainz artist behind a Spotify or SoundCloud artist page. Their link in
     /// MusicBrainz finds them exactly; an exact, unambiguous name is the fallback.
-    async fn mbid_for(&self, st: &AppState, source: &str, id: &str, name: &str, link: Option<&str>) -> Result<Option<String>, String> {
+    pub(crate) async fn mbid_for(&self, st: &AppState, source: &str, id: &str, name: &str, link: Option<&str>) -> Result<Option<String>, String> {
         let key = format!("{source}:{id}");
         if let Some((m, at)) = self.cache.lock().unwrap().ids.get(&key) {
             if fresh(*at, IDS_FOR) {
@@ -334,6 +334,14 @@ impl Genres {
         self.cache.lock().unwrap().ids.insert(key, (found.clone().unwrap_or_default(), now_ms()));
         self.save();
         Ok(found)
+    }
+
+    /// The MusicBrainz artist already looked up for a Spotify or SoundCloud artist: Some(None)
+    /// when the lookup found nobody, None when it hasn't been looked up (recently).
+    pub(crate) fn cached_mbid(&self, source: &str, id: &str) -> Option<Option<String>> {
+        let c = self.cache.lock().unwrap();
+        let (m, at) = c.ids.get(&format!("{source}:{id}"))?;
+        fresh(*at, IDS_FOR).then(|| (!m.is_empty()).then(|| m.clone()))
     }
 
     /// Genres and tags for the artist on a Spotify or SoundCloud artist page.

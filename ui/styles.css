@@ -455,3 +455,16 @@ html, body { overflow: clip; }
 .tag-credit { color: var(--faint); font-size: 12px; margin: 26px 0 0; }
 .tag-credit a { color: var(--muted); text-decoration: underline; cursor: pointer; }
 .btn.on { border-color: var(--muted); color: var(--text); }
+
+/* ---------------------------------------------------------------- release radar */
+.radar-tile .tile-art { position: relative; }
+.radar-tile .tile-art .badge.src { position: absolute; top: 7px; left: 7px; box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
+.radar-tile .tile-play { position: absolute; right: 8px; bottom: 8px; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--ink); opacity: 0; transform: translateY(4px); transition: opacity .15s, transform .15s; }
+.radar-tile .tile-play svg { width: 18px; height: 18px; fill: currentColor; }
+.radar-tile:hover .tile-play { opacity: 1; transform: none; }
+.radar-tile .tile-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.radar-new { align-self: flex-start; margin-top: 7px; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--panel-2); color: var(--muted); }
+.radar-new.new { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); }
+.radar-new.soon { border: 1px solid var(--accent); background: transparent; color: var(--text); }
+.radar-new.played { color: var(--faint); }
+.tile-note { font-size: 11.5px; color: var(--faint); margin-top: 6px; line-height: 1.35; }

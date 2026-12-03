@@ -39,6 +39,7 @@ const I = {
   edit: '<svg viewBox="0 0 24 24"><path d="m15.6 3.6 4.8 4.8L9 19.8H4.2V15L15.6 3.6Zm0 2.1L5.7 15.6v2.7h2.7l9.9-9.9-2.7-2.7Z"/></svg>',
   follow: '<svg viewBox="0 0 24 24"><path d="M9 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Zm0 1.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM2.5 19c0-3.3 2.9-5.5 6.5-5.5 1.2 0 2.3.2 3.2.7l-.8 1.3c-.7-.3-1.5-.5-2.4-.5-2.9 0-5 1.7-5 4v1H2.5v-1ZM18 12h1.5v3h3v1.5h-3v3H18v-3h-3V15h3v-3Z"/></svg>',
   users: '<svg viewBox="0 0 24 24"><path d="M9 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Zm0 1.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM2.5 19c0-3.3 2.9-5.5 6.5-5.5s6.5 2.2 6.5 5.5V20H14v-1c0-2.3-2.1-4-5-4s-5 1.7-5 4v1H2.5v-1Z"/></svg>',
+  radar: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 1 9 9h-1.5A7.5 7.5 0 1 0 12 19.5V21a9 9 0 0 1 0-18Zm0 4a5 5 0 0 1 5 5h-1.5A3.5 3.5 0 1 0 12 15.5V17a5 5 0 0 1 0-10Zm0 3.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm6.6 5.4 1.1 1.1-2.7 2.7 2.7 2.7-1.1 1.1-3.8-3.8 3.8-3.8Z"/></svg>',
   chev: '<svg viewBox="0 0 24 24"><path d="m8.6 5.4 6.6 6.6-6.6 6.6-1.1-1.1 5.5-5.5-5.5-5.5z"/></svg>',
   copy: '<svg viewBox="0 0 24 24"><path d="M8 3h11v13h-2V5H8V3ZM5 7h10v14H5V7Zm1.5 1.5v11h7v-11h-7Z"/></svg>'
 };
@@ -94,7 +95,8 @@ const state = {
   filter: '',
   searchQuery: '',
   searchChip: 'all',
-  viewToken: 0
+  viewToken: 0,
+  radarUnseen: 0
 };
 
 const localNorm = (t) => ({ ...t, artwork: coverUrl(t.artworkFile) });
@@ -137,7 +139,11 @@ function renderNav() {
        navItem({ view: { type: 'sc-following' }, icon: I.users, label: 'Following' })]
     : [`<button class="nav-item connect" data-action="sc-connect">${sc.invite ? 'Sign in to see your likes' : 'Connect SoundCloud'}</button>`];
   const who = (x) => (x.connected ? `<span class="who">${esc(x.name || '')}</span>` : '');
+  const radarItems = sp.connected || sc.connected
+    ? [navItem({ view: { type: 'radar' }, icon: I.radar, label: 'Release Radar', count: state.radarUnseen || null })]
+    : [];
   $('#nav').innerHTML =
+    (radarItems.length ? section('discover', 'Discover', 'var(--accent)', '', radarItems) : '') +
     section('mixes', 'Mixes', 'var(--accent)', `<button class="nav-add" data-action="mix-new" title="New mix">+</button>`, mixItems) +
     section('local', 'Your music', 'var(--local)', '', localItems) +
     section('spotify', 'Spotify', 'var(--spotify)', who(sp), spItems) +
@@ -175,6 +181,9 @@ document.addEventListener('click', (e) => {
     if (a === 'mix-add-all') return addViewToMix(act);
     if (a === 'follow') return toggleFollow(act);
     if (a === 'tag-sort') return setTagSort(act.dataset.sort);
+    if (a === 'radar-kind') return setRadarKind(act.dataset.kind);
+    if (a === 'radar-features') return toggleRadarFeatures();
+    if (a === 'radar-refresh') return refreshRadar();
     if (a === 'mix-rename') return renameMix();
     if (a === 'mix-delete') return deleteMix();
     if (a === 'history-clear') return clearHistory();
@@ -213,6 +222,7 @@ const VIEWS = {
   'sc-mine': () => ({ kicker: 'SoundCloud', title: 'My uploads', icon: I.upload, tint: 'soundcloud', load: (c) => api.soundcloud.mine(c) }),
   'sc-pl': (v) => ({ kicker: 'SoundCloud playlist', title: v.name, art: v.artwork, tint: 'soundcloud', load: (c) => api.soundcloud.playlist(v.id, c) }),
   tag: (v) => tagView(v.name),
+  radar: () => radarView(),
   'sp-playlists': () => playlistsView('spotify'),
   'sc-playlists': () => playlistsView('soundcloud'),
   'sp-following': () => followingView('spotify'),
@@ -993,6 +1003,7 @@ async function refreshServices() {
     renderNav();
     if (state.view.type === type) $('#view-extra').innerHTML = VIEWS[type]().extra();
   };
+  refreshRadarCount();
   if (sp.connected) api.spotify.playlists().then((p) => { state.sp.playlists = p; showLists('sp-playlists'); }).catch((e) => toast(e.message, { error: true }));
   if (sc.connected) api.soundcloud.playlists().then((p) => { state.sc.playlists = p; showLists('sc-playlists'); }).catch((e) => toast(e.message, { error: true }));
 }
@@ -1638,6 +1649,232 @@ function followingView(source) {
         : `<div class="empty">${I.users}<h3>You don't follow anyone here yet</h3><p>Open an artist and press <b>Follow</b>.</p></div>`
   };
 }
+
+
+// ---------------------------------------------------------------- release radar
+// New releases from the artists you follow (the last 8 weeks, from Spotify and SoundCloud), and
+// upcoming ones (from ListenBrainz / MusicBrainz). Tempo checks in the background once a day.
+let radar = null; // what radar_get returned
+let radarKind = 'all';
+let radarHeard = null; // what History says you've played
+const RADAR_KINDS = [['all', 'All'], ['albums', 'Albums'], ['singles', 'Singles']];
+const KIND_LABEL = { album: 'Album', ep: 'EP', single: 'Single', track: 'Song', compilation: 'Compilation', feature: 'Feature' };
+const kindShown = (k) =>
+  radarKind === 'all' || (radarKind === 'albums' ? ['album', 'ep', 'compilation'].includes(k) : ['single', 'track'].includes(k));
+
+function radarActions() {
+  const features = !!state.settings?.radarFeatures;
+  return RADAR_KINDS.map(([k, label]) => `<button class="btn${radarKind === k ? ' on' : ''}" data-action="radar-kind" data-kind="${k}">${label}</button>`).join('') +
+    `<button class="btn${features ? ' on' : ''}" data-action="radar-features" title="Also show songs where the artists you follow are featured, and compilations they're on">Include features</button>` +
+    `<button class="btn" data-action="radar-refresh" title="Check everyone again now">Check now</button>`;
+}
+
+function radarView() {
+  return {
+    kicker: 'Discover', title: 'Release Radar', icon: I.radar, tint: '', noPlay: true, noMixAll: true, filter: false,
+    sub: 'New and upcoming releases from the artists you follow',
+    actions: radarActions(),
+    load: async () => {
+      [radar, radarHeard] = await Promise.all([api.radar.get(true), heardIndex()]);
+      api.radar.seen().catch(() => {});
+      state.radarUnseen = 0;
+      renderNav();
+      return { tracks: [], next: null };
+    },
+    empty: ' ',
+    extra: radarGrid
+  };
+}
+
+/** Songs in History, to tell new releases from ones you've played. */
+async function heardIndex() {
+  const list = await api.history.list().catch(() => []);
+  const ids = new Set(), byName = new Map(), isrcs = new Set();
+  for (const { track: t } of list) {
+    ids.add(t.id);
+    if (t.isrc) isrcs.add(t.isrc);
+    const d = describe(t);
+    const k = `${d.main}|${d.title}`;
+    byName.set(k, [...(byName.get(k) || []), t.durationMs || 0]);
+  }
+  return { ids, byName, isrcs };
+}
+
+/** The same recording: ISRC when both have one, else title, artist and length (within 3 s). */
+const songKey = (t) => { const d = describe(t); return `${d.main}|${d.title}`; };
+const sameSong = (a, b) =>
+  a.isrc && b.isrc ? a.isrc === b.isrc : songKey(a) === songKey(b) && Math.abs((a.durationMs || 0) - (b.durationMs || 0)) <= 3000;
+
+function heard(t) {
+  const h = radarHeard;
+  if (!h) return false;
+  if (h.ids.has(t.id) || (t.isrc && h.isrcs.has(t.isrc))) return true;
+  return (h.byName.get(songKey(t)) || []).some((ms) => Math.abs(ms - (t.durationMs || 0)) <= 3000);
+}
+
+/** Local midnight of a YYYY-MM-DD date, and how many days from today. */
+const dayDate = (ymd) => new Date(`${ymd}T00:00:00`);
+function daysFromToday(ymd) {
+  const t = new Date();
+  t.setHours(0, 0, 0, 0);
+  return Math.round((dayDate(ymd) - t) / 86400000);
+}
+const shortDate = (ymd, weekday = false) =>
+  dayDate(ymd).toLocaleDateString(undefined, weekday ? { weekday: 'short', month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric' });
+
+function countdown(ymd) {
+  const d = daysFromToday(ymd);
+  if (d <= 0) return 'Out today';
+  if (d === 1) return 'Tomorrow';
+  if (d < 14) return `In ${d} days`;
+  return `In ${Math.round(d / 7)} weeks`;
+}
+
+/** "New", "8 of 10 songs new", or "Played", from History. Nothing when the songs aren't known. */
+function newness(r) {
+  if (!r.tracksKnown || !r.tracks.length) return null;
+  const fresh = r.tracks.filter((t) => !heard(t)).length;
+  if (fresh === 0) return { text: 'Played', cls: 'played' };
+  if (fresh === r.tracks.length) return { text: 'New', cls: 'new' };
+  return { text: `${fresh} of ${r.tracks.length} songs new`, cls: 'new' };
+}
+
+/** The singles an album's songs came out on earlier, e.g. "Includes A and B, out earlier as singles". */
+function earlierSingles(r) {
+  if (!['album', 'ep'].includes(r.kind) || !r.tracks.length) return '';
+  const singles = radar.releases.filter(
+    (x) => x.id !== r.id && x.kind === 'single' && x.followed.id === r.followed.id && x.date <= r.date && x.tracks.some((s) => r.tracks.some((t) => sameSong(s, t)))
+  );
+  if (!singles.length) return '';
+  const names = singles.map((x) => `“${x.title}”`);
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return `Includes ${list}, out earlier as single${singles.length === 1 ? '' : 's'}`;
+}
+
+/** What clicking a release does: open the album, or play the song. */
+function radarOpen(r) {
+  if (r.source === 'spotify') {
+    if (r.kind === 'single' && r.tracks.length === 1) return { play: true };
+    return { view: { type: 'sp-album', id: r.openId, name: r.title, artwork: r.artwork, kind: r.kind } };
+  }
+  if (r.kind === 'track' && r.tracks.length) return { play: true };
+  return { view: { type: 'sc-pl', id: r.openId, name: r.title, artwork: r.artwork } };
+}
+
+function radarTile(r) {
+  const how = radarOpen(r);
+  const n = newness(r);
+  const inc = earlierSingles(r);
+  const sub = [KIND_LABEL[r.kind] || 'Release', r.count > 1 ? `${r.count} songs` : '', shortDate(r.date)].filter(Boolean).join(' · ');
+  const attr = how.play ? `data-radar-play="${esc(r.id)}"` : `data-open='${esc(JSON.stringify(how.view))}'`;
+  return `<button class="tile radar-tile" ${attr} title="${esc(`${r.title} · ${r.artist}`)}">
+    <div class="tile-art" style="background-image:${cssUrl(r.artwork)}">${r.artwork ? '' : I.disc}
+      <span class="badge src ${r.source}"></span>${how.play ? `<span class="tile-play">${I.play}</span>` : ''}</div>
+    <div class="tile-title">${esc(r.title)}</div>
+    <div class="tile-sub">${esc(r.artist)}</div>
+    <div class="tile-sub">${esc(sub)}</div>
+    ${n ? `<div class="radar-new ${n.cls}">${esc(n.text)}</div>` : ''}
+    ${inc ? `<div class="tile-note">${esc(inc)}</div>` : ''}
+  </button>`;
+}
+
+function upcomingTile(u) {
+  const artist = { type: u.followed.source === 'spotify' ? 'sp-artist' : 'sc-artist', id: u.followed.id, name: u.followed.name };
+  return `<button class="tile radar-tile" data-open='${esc(JSON.stringify(artist))}' title="${esc(`${u.title} · ${u.artist}`)}">
+    <div class="tile-art" style="background-image:${cssUrl(u.artwork)}">${u.artwork ? '' : I.disc}</div>
+    <div class="tile-title">${esc(u.title)}</div>
+    <div class="tile-sub">${esc(u.artist)}</div>
+    <div class="tile-sub">${esc([KIND_LABEL[u.kind] || 'Release', shortDate(u.date, true)].join(' · '))}</div>
+    <div class="radar-new soon">${esc(countdown(u.date))}</div>
+  </button>`;
+}
+
+function radarGrid() {
+  if (!radar) return '';
+  const ck = radar.checking;
+  const notes = (radar.notes || []).map((n) => `<p class="tag-note">${esc(n)}</p>`).join('');
+  const progress = ck
+    ? `<p class="tag-note">${esc(ck.what)}${ck.total > 1 ? `: ${ck.done} of ${ck.total}` : ''}… This runs slowly in the background so it never gets in the way of playback.</p>`
+    : '';
+  const upcoming = radar.upcoming.filter((u) => kindShown(u.kind) || (radarKind === 'singles' && u.kind === 'single'));
+  const releases = radar.releases.filter((r) => kindShown(r.kind) || (radarKind === 'all' && r.kind === 'feature'));
+  // Out now, by week: this week, last week, 2 weeks ago…
+  const weeks = new Map();
+  for (const r of releases) {
+    const w = Math.max(0, Math.floor(-daysFromToday(r.date) / 7));
+    if (!weeks.has(w)) weeks.set(w, []);
+    weeks.get(w).push(r);
+  }
+  const weekName = (w) => (w === 0 ? 'This week' : w === 1 ? 'Last week' : `${w} weeks ago`);
+  const section = (title, html, note = '') =>
+    `<section class="cards"><h3>${esc(title)}</h3>${note}<div class="card-grid">${html}</div></section>`;
+  let out = notes + progress;
+  if (upcoming.length) {
+    out += section('Coming soon', upcoming.map(upcomingTile).join(''),
+      '<p class="tag-note">Upcoming releases MusicBrainz knows about. Not every album is listed ahead of time; everything shows up below once it’s out.</p>');
+  }
+  out += [...weeks.keys()].sort((a, b) => a - b).map((w) => section(weekName(w), weeks.get(w).map(radarTile).join(''))).join('');
+  if (!upcoming.length && !releases.length) {
+    out += ck
+      ? `<div class="empty">${I.radar}<h3>Looking for new releases…</h3><p>Tempo checks one artist every couple of seconds, so the first look can take a few minutes if you follow a lot of artists.</p></div>`
+      : `<div class="empty">${I.radar}<h3>Nothing new in the last ${Math.round((radar.windowDays || 56) / 7)} weeks</h3><p>Follow artists on Spotify or SoundCloud (open an artist and press <b>Follow</b>) and their new releases show up here.</p></div>`;
+  }
+  if (upcoming.length) out += `<p class="tag-credit">Upcoming releases from <a data-href="https://listenbrainz.org/explore/fresh-releases/">ListenBrainz</a> (MusicBrainz data).</p>`;
+  return out;
+}
+
+function setRadarKind(k) {
+  radarKind = k;
+  document.querySelectorAll('[data-action="radar-kind"]').forEach((b) => b.classList.toggle('on', b.dataset.kind === k));
+  if (state.view.type === 'radar') $('#view-extra').innerHTML = radarGrid();
+}
+
+const toggleRadarFeatures = guard(async () => {
+  const on = !state.settings.radarFeatures;
+  await saveSettings({ radarFeatures: on });
+  state.settings.radarFeatures = on;
+  $('[data-action="radar-features"]')?.classList.toggle('on', on);
+  await redrawRadar();
+  if (on) toast('Looking for features too. This takes a few minutes in the background.', { ms: 3500 });
+});
+
+const refreshRadar = guard(async () => {
+  await api.radar.refresh();
+  toast('Checking everyone again in the background', { ms: 2500 });
+  await redrawRadar();
+});
+
+async function redrawRadar() {
+  if (state.view.type !== 'radar') return;
+  const scroll = $('#content').scrollTop;
+  radar = await api.radar.get();
+  if (state.view.type !== 'radar') return;
+  $('#view-extra').innerHTML = radarGrid();
+  $('#content').scrollTop = scroll;
+}
+
+async function refreshRadarCount() {
+  const r = await api.radar.get().catch(() => null);
+  if (!r || state.view.type === 'radar') return;
+  if (r.unseen !== state.radarUnseen) {
+    state.radarUnseen = r.unseen;
+    renderNav();
+  }
+}
+
+// The background check found something (or moved on): update the page or the sidebar count.
+let radarTimer = 0;
+listen('radar://update', () => {
+  clearTimeout(radarTimer);
+  radarTimer = setTimeout(() => (state.view.type === 'radar' ? redrawRadar() : refreshRadarCount()), 1500);
+});
+
+$('#view-extra').addEventListener('click', (e) => {
+  const el = e.target.closest('[data-radar-play]');
+  if (!el || !radar) return;
+  const r = radar.releases.find((x) => x.id === el.dataset.radarPlay);
+  if (r?.tracks.length) playFrom(r.tracks, 0);
+});
 
 function cardGrid(title, items, type, { round = false, view: toView = null } = {}) {
   if (!items?.length) return '';
