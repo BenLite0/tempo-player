@@ -415,7 +415,7 @@ impl Genres {
     }
 
     /// Where to open an artist from a genre page: their Spotify id and/or SoundCloud profile.
-    pub async fn open(&self, st: &AppState, mbid: &str, name: &str) -> Result<Value, String> {
+    pub async fn locate(&self, st: &AppState, mbid: &str, name: &str) -> Result<Value, String> {
         let l = self.links(st, mbid).await?;
         let known = self.cache.lock().unwrap().sc.get(mbid).and_then(|(h, _)| h.as_ref().map(|h| h.urn.clone()));
         let sc = match known {

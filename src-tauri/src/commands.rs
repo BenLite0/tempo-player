@@ -650,7 +650,7 @@ pub async fn genres_tag_artists(app: AppHandle, state: State<'_, AppState>, tag:
 }
 #[tauri::command]
 pub async fn genres_open(state: State<'_, AppState>, mbid: String, name: String) -> R<Value> {
-    state.genres.open(&state, &mbid, &name).await
+    state.genres.locate(&state, &mbid, &name).await
 }
 
 // ---------------- Where you left off ----------------
