@@ -97,6 +97,10 @@ SoundCloud songs show how many times they've been played on SoundCloud (▸ 1.2M
 
 Close Tempo mid-song and it reopens with the same song, paused at the same spot, with the rest of your queue and your shuffle and repeat settings. Press play to continue. This is saved as you listen (`resume.json` in Tempo's data folder). Your own files that have since left your library are dropped from the queue. A Spotify playlist that was playing as a whole (one Tempo can't list) comes back as just the song that was on.
 
+## Playlists
+
+Your Spotify and SoundCloud playlists open from **Playlists** under each service in the sidebar, as a grid, so a long list of playlists no longer stretches the sidebar. Spotify's grid is split into your own playlists and ones saved from others (those play as a whole on Spotify, since Spotify doesn't share their song lists with apps).
+
 ## Following artists
 
 Artist pages have a **Follow** button for both Spotify and SoundCloud, and the sidebar lists who you follow: **Artists you follow** under Spotify and **Following** under SoundCloud. Click an artist there to open their page. Spotify logins from before this feature need one reconnect (Settings → Spotify) so Tempo is allowed to follow for you.
@@ -111,7 +115,7 @@ The **Add to mix** button next to the song in the player bar puts the playing so
 
 ## History
 
-**History** (top of the sidebar) lists every song you listened to for at least 30 seconds (or half of a very short song), from Spotify, SoundCloud and your own files, newest first, with when you played it. It counts what you hear in Listen together sessions too. Play from it like any list, add it to a mix, remove single entries, or **Clear** it. The last 1,000 plays are kept in `history.json` in Tempo's data folder (`TempoData\data` in the portable version).
+**History** (the clock button next to the queue, bottom right) opens a panel listing every song you listened to for at least 30 seconds (or half of a very short song), from Spotify, SoundCloud and your own files, newest first, with when you played it. It counts what you hear in Listen together sessions too. Double-click a song to play from there; hover a song to add it to the queue or remove it; **Clear** empties it. The panel shows the latest 200. The last 1,000 plays are kept in `history.json` in Tempo's data folder (`TempoData\data` in the portable version).
 
 ## Quality: what "best available" means for each source
 

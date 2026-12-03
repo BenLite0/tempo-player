@@ -100,8 +100,8 @@ const state = {
 const localNorm = (t) => ({ ...t, artwork: coverUrl(t.artworkFile) });
 
 // ---------------------------------------------------------------- sidebar
-function navItem({ view, icon, label, count, sub }) {
-  const active = view.type === state.view.type && (view.id ?? null) === (state.view.id ?? null);
+function navItem({ view, icon, label, count, sub, also = [] }) {
+  const active = (view.type === state.view.type && (view.id ?? null) === (state.view.id ?? null)) || also.includes(state.view.type);
   return `<button class="nav-item${sub ? ' sub' : ''}${active ? ' active' : ''}" data-view='${esc(JSON.stringify(view))}'>
     ${icon || ''}<span>${esc(label)}</span>${count != null ? `<span class="count">${count}</span>` : ''}</button>`;
 }
@@ -128,18 +128,16 @@ function renderNav() {
   ];
   const spItems = sp.connected
     ? [navItem({ view: { type: 'sp-liked' }, icon: I.heart, label: 'Liked Songs' }),
-       navItem({ view: { type: 'sp-following' }, icon: I.users, label: 'Artists you follow' }),
-       ...sp.playlists.map((p) => navItem({ view: { type: 'sp-pl', id: p.id, name: p.name, artwork: p.artwork, uri: p.uri, readable: p.readable !== false, count: p.count, owner: p.owner }, label: p.name, count: p.count, sub: true }))]
+       navItem({ view: { type: 'sp-playlists' }, icon: I.list, label: 'Playlists', count: sp.playlists.length || null, also: ['sp-pl'] }),
+       navItem({ view: { type: 'sp-following' }, icon: I.users, label: 'Artists you follow' })]
     : [`<button class="nav-item connect" data-action="sp-connect">Connect Spotify</button>`];
   const scItems = sc.connected
     ? [navItem({ view: { type: 'sc-likes' }, icon: I.heart, label: 'Likes' }),
-       navItem({ view: { type: 'sc-mine' }, icon: I.upload, label: 'My uploads' }),
-       navItem({ view: { type: 'sc-following' }, icon: I.users, label: 'Following' }),
-       ...sc.playlists.map((p) => navItem({ view: { type: 'sc-pl', id: p.id, name: p.name, artwork: p.artwork }, label: p.name, count: p.count, sub: true }))]
+       navItem({ view: { type: 'sc-playlists' }, icon: I.list, label: 'Playlists', count: sc.playlists.length || null, also: ['sc-pl'] }),
+       navItem({ view: { type: 'sc-following' }, icon: I.users, label: 'Following' })]
     : [`<button class="nav-item connect" data-action="sc-connect">${sc.invite ? 'Sign in to see your likes' : 'Connect SoundCloud'}</button>`];
   const who = (x) => (x.connected ? `<span class="who">${esc(x.name || '')}</span>` : '');
   $('#nav').innerHTML =
-    `<div class="nav-section nav-top">${navItem({ view: { type: 'history' }, icon: I.clock, label: 'History' })}</div>` +
     section('mixes', 'Mixes', 'var(--accent)', `<button class="nav-add" data-action="mix-new" title="New mix">+</button>`, mixItems) +
     section('local', 'Your music', 'var(--local)', '', localItems) +
     section('spotify', 'Spotify', 'var(--spotify)', who(sp), spItems) +
@@ -213,6 +211,8 @@ const VIEWS = {
   'sc-likes': () => ({ kicker: 'SoundCloud', title: 'Likes', icon: I.heart, tint: 'soundcloud', sub: 'Originals are used when the artist allows downloads', load: (c) => api.soundcloud.likes(c) }),
   'sc-mine': () => ({ kicker: 'SoundCloud', title: 'My uploads', icon: I.upload, tint: 'soundcloud', load: (c) => api.soundcloud.mine(c) }),
   'sc-pl': (v) => ({ kicker: 'SoundCloud playlist', title: v.name, art: v.artwork, tint: 'soundcloud', load: (c) => api.soundcloud.playlist(v.id, c) }),
+  'sp-playlists': () => playlistsView('spotify'),
+  'sc-playlists': () => playlistsView('soundcloud'),
   'sp-following': () => followingView('spotify'),
   'sc-following': () => followingView('soundcloud'),
   'sp-artist': (v) => {
@@ -965,8 +965,12 @@ async function refreshServices() {
   state.sp = { ...sp, playlists: [] };
   state.sc = { ...sc, playlists: [] };
   renderNav();
-  if (sp.connected) api.spotify.playlists().then((p) => { state.sp.playlists = p; renderNav(); }).catch((e) => toast(e.message, { error: true }));
-  if (sc.connected) api.soundcloud.playlists().then((p) => { state.sc.playlists = p; renderNav(); }).catch((e) => toast(e.message, { error: true }));
+  const showLists = (type) => {
+    renderNav();
+    if (state.view.type === type) $('#view-extra').innerHTML = VIEWS[type]().extra();
+  };
+  if (sp.connected) api.spotify.playlists().then((p) => { state.sp.playlists = p; showLists('sp-playlists'); }).catch((e) => toast(e.message, { error: true }));
+  if (sc.connected) api.soundcloud.playlists().then((p) => { state.sc.playlists = p; showLists('sc-playlists'); }).catch((e) => toast(e.message, { error: true }));
 }
 
 async function refreshLocal() {
@@ -1031,6 +1035,7 @@ $('#btn-repeat').onclick = () => player.cycleRepeat();
 $('#btn-queue').onclick = () => {
   $('#group-panel').hidden = true;
   $('#btn-group').classList.remove('on');
+  closeHistoryPanel();
   $('#queue-panel').hidden = !$('#queue-panel').hidden;
   $('#btn-queue').classList.toggle('on', !$('#queue-panel').hidden);
   renderQueue();
@@ -1459,6 +1464,31 @@ async function toggleFollow(btn) {
   }
 }
 
+/** Your playlists on a service, as a grid: they used to fill the sidebar. */
+function playlistsView(source) {
+  const sp = source === 'spotify';
+  const lists = () => (sp ? state.sp.playlists : state.sc.playlists) || [];
+  const songs = (n) => (n != null ? `${n} song${n === 1 ? '' : 's'}` : '');
+  const spView = (p) => ({ type: 'sp-pl', id: p.id, name: p.name, artwork: p.artwork, uri: p.uri, readable: p.readable !== false, count: p.count, owner: p.owner });
+  const scView = (p) => ({ type: 'sc-pl', id: p.id, name: p.name, artwork: p.artwork });
+  return {
+    kicker: sp ? 'Spotify' : 'SoundCloud', title: 'Playlists', icon: I.list,
+    tint: source, noPlay: true, noMixAll: true, filter: false,
+    sub: sp ? 'Playlists you made, collaborate on or follow' : 'Your playlists and albums, and ones you liked',
+    static: () => [],
+    empty: ' ',
+    extra: () => {
+      const all = lists().map((p) => ({ ...p, sub: [songs(p.count), sp && p.owner ? `by ${p.owner}` : ''].filter(Boolean).join(' · ') }));
+      if (!all.length) return `<div class="empty">${I.list}<h3>No playlists yet</h3><p>Playlists you make or save on ${sp ? 'Spotify' : 'SoundCloud'} show up here.</p></div>`;
+      if (!sp) return cardGrid(`${all.length} playlists`, all, 'sc-pl', { view: scView });
+      // Spotify only lets Tempo list the songs of playlists you own or collaborate on.
+      const mine = all.filter((p) => p.readable !== false), others = all.filter((p) => p.readable === false);
+      return cardGrid('Yours', mine, 'sp-pl', { view: spView }) +
+        cardGrid('Saved from others · play as a whole on Spotify', others, 'sp-pl', { view: spView });
+    }
+  };
+}
+
 /** The artists you follow on a service, as a grid of artist tiles. */
 function followingView(source) {
   let artists = [];
@@ -1481,11 +1511,11 @@ function followingView(source) {
   };
 }
 
-function cardGrid(title, items, type, { round = false } = {}) {
+function cardGrid(title, items, type, { round = false, view: toView = null } = {}) {
   if (!items?.length) return '';
   return `<section class="cards"><h3>${esc(title)}</h3><div class="card-grid">${items
     .map((a) => {
-      const view = { type, id: a.id, name: a.name, artwork: a.artwork, kind: a.type, artist: a.artist };
+      const view = toView ? toView(a) : { type, id: a.id, name: a.name, artwork: a.artwork, kind: a.type, artist: a.artist };
       return `<button class="tile" data-open='${esc(JSON.stringify(view))}'>
         <div class="tile-art${round ? ' round' : ''}" style="background-image:${cssUrl(a.artwork)}">${a.artwork ? '' : round ? I.users : I.disc}</div>
         <div class="tile-title">${esc(a.name)}</div>
@@ -1670,7 +1700,70 @@ async function loadHistory() {
   return list.map((e) => ({ ...restoreMixTrack(e.track), _playedAt: e.playedAt }));
 }
 
+// ---------------------------------------------------------------- history panel
+// Opens beside the queue, from the clock button in the player bar.
+const historyPanel = $('#history-panel');
+let historyList = [];
+const HISTORY_SHOW = 200;
+
+function closeHistoryPanel() {
+  historyPanel.hidden = true;
+  $('#btn-history').classList.remove('on');
+}
+
+async function renderHistoryPanel() {
+  if (historyPanel.hidden) return;
+  historyList = await loadHistory().catch(() => historyList);
+  if (historyPanel.hidden) return;
+  const shown = historyList.slice(0, HISTORY_SHOW);
+  $('#history-clear').hidden = !historyList.length;
+  $('#history-list').innerHTML = historyList.length
+    ? `<div class="q-label">Recently played<span class="q-hint">Double-click to play</span></div>` +
+      shown.map((t, i) => `<div class="q-item${t.id === player.current?.id ? ' current' : ''}" data-h="${i}">
+        <div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
+        <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}</div></div>
+        <span class="q-when">${esc(timeAgo(t._playedAt))}</span>
+        <button class="icon-btn" data-hq="${i}" title="${group.role === 'guest' ? 'Suggest to the host' : 'Add to queue'}">${I.queue}</button>
+        <button class="icon-btn" data-hrm="${i}" title="Remove from history">${I.trash}</button>
+      </div>`).join('') +
+      (historyList.length > HISTORY_SHOW ? `<p class="g-note" style="text-align:center">Showing the latest ${HISTORY_SHOW} of ${historyList.length}.</p>` : '')
+    : `<div class="empty" style="padding:30px 10px">${I.clock}<p>Songs you listen to for 30 seconds or more show up here, from Spotify, SoundCloud and your own files.</p></div>`;
+}
+
+$('#btn-history').onclick = () => {
+  const show = historyPanel.hidden;
+  $('#queue-panel').hidden = true;
+  $('#btn-queue').classList.remove('on');
+  $('#group-panel').hidden = true;
+  $('#btn-group').classList.remove('on');
+  historyPanel.hidden = !show;
+  $('#btn-history').classList.toggle('on', show);
+  renderHistoryPanel();
+};
+$('#history-list').addEventListener('dblclick', (e) => {
+  const it = e.target.closest('[data-h]');
+  if (it && !e.target.closest('button')) playFrom(historyList, +it.dataset.h);
+});
+$('#history-list').addEventListener('click', guard(async (e) => {
+  const q = e.target.closest('[data-hq]');
+  if (q) {
+    const t = historyList[+q.dataset.hq];
+    if (group.role === 'guest') return suggestToHost(t);
+    player.addToQueue(t);
+    return toast(`Added “${t.title}” to the queue`, { ms: 2000 });
+  }
+  const rm = e.target.closest('[data-hrm]');
+  if (rm) {
+    const t = historyList[+rm.dataset.hrm];
+    await api.history.remove(t._playedAt);
+    renderHistoryPanel();
+  }
+}));
+$('#history-clear').onclick = () => clearHistory();
+player.addEventListener('track', () => historyPanel.hidden || renderHistoryPanel());
+
 listen('history://changed', async () => {
+  renderHistoryPanel();
   if (state.view.type !== 'history' || state.filter) return;
   const token = state.viewToken;
   const tracks = await loadHistory().catch(() => null);
@@ -1682,6 +1775,8 @@ listen('history://changed', async () => {
 const clearHistory = guard(async () => {
   if (!(await confirmDialog('Clear your listening history?', 'Every song in History is removed. Your libraries and mixes stay as they are.', { ok: 'Clear', danger: true }))) return;
   await api.history.clear();
+  renderHistoryPanel();
+  if (state.view.type !== 'history') return;
   state.tracks = [];
   drawTracks(VIEWS.history().empty);
 });
@@ -2020,6 +2115,7 @@ function toggleGroupPanel(show = groupPanel.hidden) {
   if (show) {
     $('#queue-panel').hidden = true;
     $('#btn-queue').classList.remove('on');
+    closeHistoryPanel();
   }
   $('#btn-group').classList.toggle('on', show);
   renderGroup();

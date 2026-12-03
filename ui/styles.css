@@ -197,6 +197,10 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .q-item .r-art { width: 36px; height: 36px; }
 .q-text { flex: 1; min-width: 0; }
 .q-title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.q-when { font-size: 11px; color: var(--faint); white-space: nowrap; flex: none; }
+#history-list .q-item .icon-btn { display: none; width: 28px; height: 28px; }
+#history-list .q-item:hover .icon-btn { display: inline-grid; }
+#history-list .q-item:hover .q-when { display: none; }
 .q-artist { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .q-item .icon-btn { opacity: 0; width: 28px; height: 28px; }
 .q-item:hover .icon-btn { opacity: 1; }
