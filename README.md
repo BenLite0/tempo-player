@@ -18,7 +18,7 @@ Every push to `main` builds all three platforms on GitHub Actions. Open the repo
 | | `Tempo_x.y.z_amd64.deb` | Debian, Ubuntu, Mint, Pop!_OS: `sudo apt install ./Tempo_*.deb` |
 | | `Tempo-x.y.z-1.x86_64.rpm` | Fedora, openSUSE: `sudo dnf install ./Tempo-*.rpm` |
 
-To publish a release, use **Releases → Draft a new release** on GitHub with a tag like `v0.1.0`. A small job attaches every file above from the latest build of that commit, without rebuilding, and uses `RELEASE_NOTES.md` as the description. Build files are kept for 14 days, so publish within two weeks of the last push to `main` (or push again to rebuild).
+**Releases publish themselves.** Bump the version (in `src-tauri/tauri.conf.json`, `package.json` and both `Cargo.toml` files), update `RELEASE_NOTES.md`, and push to `main`. Once every platform has built, the **Publish the release** job creates the `v<version>` tag and release with this build's files and `RELEASE_NOTES.md` as the description, and updates the Homebrew tap. Pushes that keep the same version are just builds. Drafting a release by hand on GitHub still works too: a small job then attaches the files from the latest build of that commit without rebuilding (build files are kept for 14 days).
 
 **Homebrew (macOS):** `brew tap benlite0/tempo` then `brew install --cask tempo` installs the same universal app from the [tap](https://github.com/BenLite0/homebrew-tempo); `brew upgrade` picks up new releases. The tap updates itself when a release is published (the release job needs a `HOMEBREW_TAP_TOKEN` secret that can push to `homebrew-tempo`).
 
