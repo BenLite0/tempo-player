@@ -129,7 +129,7 @@ function renderNav() {
   const spItems = sp.connected
     ? [navItem({ view: { type: 'sp-liked' }, icon: I.heart, label: 'Liked Songs' }),
        navItem({ view: { type: 'sp-playlists' }, icon: I.list, label: 'Playlists', count: sp.playlists.length || null, also: ['sp-pl'] }),
-       navItem({ view: { type: 'sp-following' }, icon: I.users, label: 'Artists you follow' })]
+       navItem({ view: { type: 'sp-following' }, icon: I.users, label: 'Following' })]
     : [`<button class="nav-item connect" data-action="sp-connect">Connect Spotify</button>`];
   const scItems = sc.connected
     ? [navItem({ view: { type: 'sc-likes' }, icon: I.heart, label: 'Likes' }),
@@ -1494,7 +1494,7 @@ function followingView(source) {
   let artists = [];
   const sp = source === 'spotify';
   return {
-    kicker: sp ? 'Spotify' : 'SoundCloud', title: sp ? 'Artists you follow' : 'Following', icon: I.users,
+    kicker: sp ? 'Spotify' : 'SoundCloud', title: 'Following', icon: I.users,
     tint: source, noPlay: true, noMixAll: true, filter: false,
     sub: sp ? 'Artists you follow on Spotify' : 'People you follow on SoundCloud',
     load: async () => {

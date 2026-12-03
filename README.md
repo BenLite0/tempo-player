@@ -103,7 +103,7 @@ Your Spotify and SoundCloud playlists open from **Playlists** under each service
 
 ## Following artists
 
-Artist pages have a **Follow** button for both Spotify and SoundCloud, and the sidebar lists who you follow: **Artists you follow** under Spotify and **Following** under SoundCloud. Click an artist there to open their page. Spotify logins from before this feature need one reconnect (Settings → Spotify) so Tempo is allowed to follow for you.
+Artist pages have a **Follow** button for both Spotify and SoundCloud, and the sidebar lists who you follow under **Following**, for each service. Click an artist there to open their page. Spotify logins from before this feature need one reconnect (Settings → Spotify) so Tempo is allowed to follow for you.
 
 ## Liking songs
 
