@@ -76,7 +76,11 @@ mod tests {
     use serde_json::json;
 
     fn temp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("tempo-history-{}-{}", std::process::id(), now_ms()));
+        // Tests run in parallel and can start in the same millisecond: a counter keeps their
+        // folders apart (one test deleting its folder mustn't pull the other's away).
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let d = std::env::temp_dir().join(format!("tempo-history-{}-{}-{n}", std::process::id(), now_ms()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
