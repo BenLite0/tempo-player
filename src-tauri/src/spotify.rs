@@ -187,8 +187,7 @@ async fn api(
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(5u64)
                 .max(1);
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(wait);
-            *BACKOFF.lock().unwrap() = Some(until);
+            set_backoff(std::time::Duration::from_secs(wait));
             if attempt == 0 && wait <= 3 {
                 tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
                 continue;
@@ -463,6 +462,56 @@ fn has_scope(tok: &crate::settings::Token, scope: &str) -> bool {
 
 /// Until when Spotify asked Tempo to stop sending requests (HTTP 429 + Retry-After).
 static BACKOFF: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// Where that wait is saved, so restarting Tempo doesn't ask again early (which only makes
+/// Spotify's wait longer).
+static BACKOFF_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Picks up a wait Spotify asked for before Tempo was last closed.
+pub fn load_backoff(cache_dir: &std::path::Path) {
+    let path = cache_dir.join("spotify-wait.txt");
+    if let Some(until_ms) = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse::<u64>().ok()) {
+        let now = crate::settings::now_ms();
+        if until_ms > now {
+            *BACKOFF.lock().unwrap() = Some(std::time::Instant::now() + std::time::Duration::from_millis(until_ms - now));
+        }
+    }
+    let _ = BACKOFF_FILE.set(path);
+}
+
+fn set_backoff(wait: std::time::Duration) {
+    *BACKOFF.lock().unwrap() = Some(std::time::Instant::now() + wait);
+    if let Some(path) = BACKOFF_FILE.get() {
+        let until = crate::settings::now_ms() + wait.as_millis() as u64;
+        let _ = std::fs::write(path, until.to_string());
+    }
+}
+
+/// Background work (Release Radar, genre page pictures) asks Spotify at most once per this long,
+/// all of it together, so it never adds up to Spotify's limit for apps like Tempo. Anything you
+/// click doesn't wait.
+const BACKGROUND_GAP: std::time::Duration = std::time::Duration::from_secs(12);
+static BACKGROUND_NEXT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Waits for background work's next turn to ask Spotify something (and out any rate limit).
+pub(crate) async fn background_turn() {
+    loop {
+        if let Some(left) = backoff_left() {
+            tokio::time::sleep(left.min(std::time::Duration::from_secs(600))).await;
+            continue;
+        }
+        let wait = {
+            let mut next = BACKGROUND_NEXT.lock().unwrap();
+            let now = std::time::Instant::now();
+            let at = next.filter(|t| *t > now).unwrap_or(now);
+            *next = Some(at + BACKGROUND_GAP);
+            at - now
+        };
+        tokio::time::sleep(wait).await;
+        if backoff_left().is_none() {
+            return;
+        }
+    }
+}
 
 fn backoff_left() -> Option<std::time::Duration> {
     let until = (*BACKOFF.lock().unwrap())?;

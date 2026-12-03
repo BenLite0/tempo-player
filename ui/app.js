@@ -1827,7 +1827,8 @@ $('#view-extra').addEventListener('click', (e) => {
 
 // ---------------------------------------------------------------- a genre's songs
 // Songs come from MusicBrainz; each is then found on your Spotify, SoundCloud or own music (the
-// same matching Listen together uses), one at a time so it stays gentle on Spotify's limits.
+// same matching Listen together uses), one every couple of seconds: Spotify's limit for apps like
+// Tempo is low, and a whole page of searches at once can use it up.
 function tagSongsView(name) {
   return {
     kicker: 'Genre', title: name, icon: I.wave, tint: '', filter: true,
@@ -1865,6 +1866,8 @@ async function findSongs(list, token) {
   for (let i = 0; i < list.length && token === state.viewToken; i++) {
     const want = list[i];
     const found = await resolveForMe(want).catch(() => null);
+    if (token !== state.viewToken) return;
+    if (i + 1 < list.length) await new Promise((r) => setTimeout(r, 2000));
     if (token !== state.viewToken) return;
     list[i] = found
       ? { ...found, _group: want._group }
@@ -2016,7 +2019,7 @@ function radarGrid() {
   const ck = radar.checking;
   const notes = (radar.notes || []).map((n) => `<p class="tag-note">${esc(n)}</p>`).join('');
   const progress = ck
-    ? `<p class="tag-note">${esc(ck.what)}${ck.total > 1 ? `: ${ck.done} of ${ck.total}` : ''}… This runs slowly in the background so it never gets in the way of playback.</p>`
+    ? `<p class="tag-note">${esc(ck.what)}${ck.total > 1 ? `: ${ck.done} of ${ck.total}` : ''}… This runs slowly in the background (one Spotify request every 12 seconds) so it never uses up Spotify's limit or gets in the way of playback.</p>`
     : '';
   const upcoming = radar.upcoming.filter((u) => kindShown(u.kind) || (radarKind === 'singles' && u.kind === 'single'));
   const releases = radar.releases.filter((r) => kindShown(r.kind) || (radarKind === 'all' && r.kind === 'feature'));
@@ -2038,7 +2041,7 @@ function radarGrid() {
   out += [...weeks.keys()].sort((a, b) => a - b).map((w) => section(weekName(w), weeks.get(w).map(radarTile).join(''))).join('');
   if (!upcoming.length && !releases.length) {
     out += ck
-      ? `<div class="empty">${I.radar}<h3>Looking for new releases…</h3><p>Tempo checks one artist every couple of seconds, so the first look can take a few minutes if you follow a lot of artists.</p></div>`
+      ? `<div class="empty">${I.radar}<h3>Looking for new releases…</h3><p>Tempo checks slowly so it never uses up Spotify's limit: about 20 minutes for every 50 artists you follow, the first time. Releases show up as they're found.</p></div>`
       : `<div class="empty">${I.radar}<h3>Nothing new in the last ${Math.round((radar.windowDays || 56) / 7)} weeks</h3><p>Follow artists on Spotify or SoundCloud (open an artist and press <b>Follow</b>) and their new releases show up here.</p></div>`;
   }
   if (upcoming.length) out += `<p class="tag-credit">Upcoming releases from <a data-href="https://listenbrainz.org/explore/fresh-releases/">ListenBrainz</a> (MusicBrainz data).</p>`;

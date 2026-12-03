@@ -646,12 +646,14 @@ impl Genres {
             None => None,
         };
         if !have_pic {
-            // Spotify's photo when they're linked to Spotify; else their SoundCloud avatar.
-            let mut img = None;
-            if let (Some(id), true) = (l.spotify.as_deref(), sp_on) {
+            // Their SoundCloud avatar when there is one (no extra request); else their Spotify photo,
+            // asked for at background pace so genre pages never add up to Spotify's limit.
+            let mut img = sc.as_ref().and_then(|h| h.image.clone());
+            let need = img.is_none();
+            if let (true, Some(id), true) = (need, l.spotify.as_deref(), sp_on) {
+                crate::spotify::background_turn().await;
                 img = crate::spotify::artist_image(st, id).await.ok().flatten();
             }
-            let img = img.or_else(|| sc.as_ref().and_then(|h| h.image.clone()));
             self.cache.lock().unwrap().pics.insert(mbid.to_string(), (img, now_ms()));
         }
         self.save();
@@ -804,7 +806,7 @@ impl Genres {
         tagged.sort_by(by_listens);
         let mut took = 0;
         for s in tagged {
-            if took == 40 {
+            if took == 16 {
                 break;
             }
             if seen.insert(song_key(&s)) {

@@ -29,10 +29,12 @@ const DAY_MS: u64 = 86_400_000;
 pub const WINDOW_DAYS: i64 = 56;
 /// How far ahead Coming soon looks (the most ListenBrainz returns).
 const AHEAD_DAYS: i64 = 90;
-const ARTIST_EVERY: u64 = 20 * HOUR;
+/// Each followed Spotify artist is checked every other day: most artists release rarely, and
+/// Spotify's limit for apps like Tempo is low.
+const ARTIST_EVERY: u64 = 44 * HOUR;
 const FEED_EVERY: u64 = 6 * HOUR;
 const UPCOMING_EVERY: u64 = 20 * HOUR;
-/// Between artists. Keeps the daily check far below the services' limits.
+/// Between MusicBrainz lookups. (Spotify requests are paced by `spotify::background_turn`.)
 const GAP: Duration = Duration::from_secs(2);
 /// How many SoundCloud follows (most recent first) get looked up on MusicBrainz for Coming soon.
 const SC_UPCOMING_MAX: usize = 300;
@@ -495,6 +497,7 @@ async fn check_artist(st: &AppState, who: &Followed, features: bool) -> Result<V
     for g in groups {
         let mut offset = 0;
         for _ in 0..MAX_PAGES {
+            crate::spotify::background_turn().await;
             let v = crate::spotify::artist_releases(st, &who.id, g, offset).await?;
             let items = v["items"].as_array().cloned().unwrap_or_default();
             let mut older = false;
@@ -519,6 +522,7 @@ async fn fill_tracks(st: &AppState, r: &mut Release) {
     if r.tracks_known || r.source != "spotify" || matches!(r.kind.as_str(), "feature" | "compilation") {
         return;
     }
+    crate::spotify::background_turn().await;
     if let Ok(v) = crate::spotify::album(st, &r.open_id, None).await {
         r.tracks = v["tracks"].as_array().cloned().unwrap_or_default();
         r.tracks_known = true;
@@ -552,6 +556,7 @@ async fn run(app: &AppHandle) {
     );
     if sp_on && radar.due("sp:all", ARTIST_EVERY) {
         {
+            crate::spotify::background_turn().await;
             match crate::spotify::followed_artists(&st).await {
                 Ok(list) => {
                     radar.note("spotify", None);
@@ -585,7 +590,6 @@ async fn run(app: &AppHandle) {
                         if i % 10 == 9 {
                             radar.save();
                         }
-                        tokio::time::sleep(GAP).await;
                     }
                     radar.mark("sp:all");
                     radar.save();
@@ -625,6 +629,7 @@ async fn run(app: &AppHandle) {
     if (sp_on || sc_on) && radar.due("upcoming", UPCOMING_EVERY) {
         radar.set_progress(app, Some((0, 1, "Looking for upcoming releases")));
         if followed.is_empty() && sp_on {
+            crate::spotify::background_turn().await;
             if let Ok(list) = crate::spotify::followed_artists(&st).await {
                 followed = list
                     .iter()
