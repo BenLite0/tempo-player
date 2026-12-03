@@ -111,6 +111,9 @@ struct Cache {
     /// When you last opened Release Radar.
     #[serde(default)]
     seen_at: u64,
+    /// Everyone you follow, as of the last check (for "Your genres").
+    #[serde(default)]
+    followed: Vec<Followed>,
 }
 
 pub struct Radar {
@@ -463,6 +466,11 @@ impl Radar {
         self.save();
     }
 
+    /// Who you follow on Spotify and SoundCloud: (source, id).
+    pub fn followed(&self) -> Vec<(String, String)> {
+        self.cache.lock().unwrap().followed.iter().map(|f| (f.source.clone(), f.id.clone())).collect()
+    }
+
     /// Check everything again now.
     pub fn reset(&self) {
         self.cache.lock().unwrap().checked.clear();
@@ -636,23 +644,31 @@ async fn run(app: &AppHandle) {
                         }));
                     }
                 }
-                // Each artist's MusicBrainz id: looked up once (saved for a month), through the same
-                // one-a-second queue as genre tags.
+                radar.cache.lock().unwrap().followed = who.iter().map(|(f, _)| f.clone()).collect();
+                // Each artist's MusicBrainz id and genres: looked up once (saved for weeks), through
+                // the same one-a-second queue as genre tags. The genres feed "Your genres".
                 let mut placed: Vec<(Followed, Option<String>)> = vec![];
                 let total = who.len();
                 for (i, (f, link)) in who.into_iter().enumerate() {
                     let cached = st.genres.cached_mbid(&f.source, &f.id);
-                    let mbid = match cached {
-                        Some(m) => m,
-                        None => {
-                            if i % 5 == 0 {
-                                radar.set_progress(app, Some((i, total, "Matching the artists you follow to upcoming releases")));
-                            }
-                            wait_for_services().await;
-                            let m = st.genres.mbid_for(&st, &f.source, &f.id, &f.name, link.as_deref()).await.unwrap_or(None);
-                            tokio::time::sleep(GAP).await;
-                            m
+                    let needs = match &cached {
+                        None => true,
+                        Some(Some(m)) => !st.genres.has_tags(m),
+                        Some(None) => false,
+                    };
+                    let mbid = if needs {
+                        if i % 5 == 0 {
+                            radar.set_progress(app, Some((i, total, "Matching the artists you follow to upcoming releases")));
                         }
+                        wait_for_services().await;
+                        let found = st.genres.artist_tags(&st, &f.source, &f.id, &f.name, link.as_deref()).await;
+                        tokio::time::sleep(GAP).await;
+                        match found {
+                            Ok(v) => v["mbid"].as_str().map(String::from),
+                            Err(_) => cached.flatten(),
+                        }
+                    } else {
+                        cached.flatten()
                     };
                     placed.push((f, mbid));
                 }

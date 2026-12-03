@@ -675,6 +675,24 @@ pub async fn genres_open(state: State<'_, AppState>, mbid: String, name: String)
     state.genres.locate(&state, &mbid, &name).await
 }
 
+#[tauri::command]
+pub async fn genres_tag_albums(state: State<'_, AppState>, tag: String) -> R<Vec<crate::genres::TagAlbum>> {
+    state.genres.tag_albums(&state, &tag).await
+}
+#[tauri::command]
+pub async fn genres_tag_songs(app: AppHandle, state: State<'_, AppState>, tag: String) -> R<Vec<crate::genres::TagSong>> {
+    state.genres.tag_songs(&app, &state, &tag).await
+}
+#[tauri::command]
+pub async fn genres_all(state: State<'_, AppState>) -> R<Vec<String>> {
+    state.genres.genre_names(&state).await
+}
+/// The genres of the artists you follow.
+#[tauri::command]
+pub fn genres_mine(state: State<'_, AppState>) -> Value {
+    state.genres.my_genres(&state.radar.followed())
+}
+
 // ---------------- Release Radar ----------------
 /// What Release Radar shows; also starts a background check if one is due.
 #[tauri::command]

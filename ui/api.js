@@ -113,7 +113,11 @@ export const api = {
   genres: {
     artistTags: (source, id, name, link) => invoke('genres_artist_tags', { source, id, name, link: link || null }),
     tagArtists: (tag) => invoke('genres_tag_artists', { tag }),
-    open: (mbid, name) => invoke('genres_open', { mbid, name })
+    open: (mbid, name) => invoke('genres_open', { mbid, name }),
+    tagAlbums: (tag) => invoke('genres_tag_albums', { tag }),
+    tagSongs: (tag) => invoke('genres_tag_songs', { tag }),
+    all: () => invoke('genres_all'),
+    mine: () => invoke('genres_mine')
   },
 
   radar: {

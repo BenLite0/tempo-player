@@ -103,6 +103,14 @@ Your Spotify and SoundCloud playlists open from **Playlists** under each service
 
 ## Genres
 
+**Discover → Genres** lists the genres of the artists you follow (how many of them have each; filled in as Release Radar looks them up in the background), then well-known genres, with a search box for MusicBrainz's ~2,000 genres (any tag works too). A genre's page has three tabs:
+
+- **Artists**: described below.
+- **Albums**: albums and EPs tagged with the genre on MusicBrainz, most listened first (ListenBrainz), or by best match. Cover art from the Cover Art Archive. Click one to open it on Spotify; if it isn't there, its artist opens on SoundCloud.
+- **Songs**: the most played songs of the genre's best-matching artists (three each, ranked by ListenBrainz listens), then songs tagged with the genre. Each song is found on your Spotify, SoundCloud or own music the same way Listen together matches songs, one at a time; ones Tempo can't find are greyed out. For very prolific artists the top songs come from a sample of their recordings.
+
+Albums and songs for a genre are saved for a week. Building a Songs tab the first time takes about ten seconds (MusicBrainz allows one request a second).
+
 Artist pages show the artist's genres and tags as chips under their name, from [MusicBrainz](https://musicbrainz.org). Tempo finds the right artist there through the Spotify and SoundCloud links MusicBrainz keeps for artists, or an exact, unambiguous name. Click a tag to see artists with that tag:
 
 - **Best match** (default): how many MusicBrainz users gave the artist that tag, so the artists most associated with the genre come first.

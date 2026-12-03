@@ -85,6 +85,147 @@ pub struct TagArtist {
     pub pending: bool,
 }
 
+/// An album or EP with a tag.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TagAlbum {
+    pub mbid: String,
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub artist_mbid: String,
+    /// "album" or "ep".
+    pub kind: String,
+    #[serde(default)]
+    pub year: String,
+    #[serde(default)]
+    pub votes: i64,
+    pub listeners: Option<u64>,
+    pub listens: Option<u64>,
+    #[serde(default)]
+    pub artwork: String,
+}
+
+/// A song for a genre page. Played from whichever of your services has it.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TagSong {
+    pub mbid: String,
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub isrc: String,
+    pub listeners: Option<u64>,
+    pub listens: Option<u64>,
+    /// "top": one of the genre's top artists' most played songs; "tagged": tagged with the genre.
+    pub why: String,
+    #[serde(default)]
+    pub artwork: String,
+}
+
+/// Keeps the newest `max` entries of a tag -> (list, when) cache.
+trait Prune {
+    fn prune(&mut self, max: usize);
+}
+impl<T> Prune for HashMap<String, (Vec<T>, u64)> {
+    fn prune(&mut self, max: usize) {
+        if self.len() <= max {
+            return;
+        }
+        let mut oldest: Vec<(String, u64)> = self.iter().map(|(k, v)| (k.clone(), v.1)).collect();
+        oldest.sort_by_key(|x| x.1);
+        for (k, _) in oldest.into_iter().take(self.len() - max) {
+            self.remove(&k);
+        }
+    }
+}
+
+/// "Name1 & Name2" from a MusicBrainz artist credit.
+fn credit_of(v: &Value) -> String {
+    v["artist-credit"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| format!("{}{}", c["name"].as_str().unwrap_or_default(), c["joinphrase"].as_str().unwrap_or_default()))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// How many people gave `v` this tag.
+fn votes_for(v: &Value, tag: &str) -> i64 {
+    v["tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| t["name"].as_str().and_then(clean_tag).as_deref() == Some(tag))
+        .and_then(|t| t["count"].as_i64())
+        .unwrap_or(0)
+}
+
+fn albums_of(v: &Value, tag: &str) -> Vec<TagAlbum> {
+    v["release-groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            let mbid = g["id"].as_str().filter(|id| is_mbid(id))?.to_string();
+            let kind = match g["primary-type"].as_str() {
+                Some("Album") => "album",
+                Some("EP") => "ep",
+                _ => return None,
+            };
+            Some(TagAlbum {
+                artwork: format!("https://coverartarchive.org/release-group/{mbid}/front-250"),
+                mbid,
+                title: g["title"].as_str()?.to_string(),
+                artist: credit_of(g),
+                artist_mbid: g["artist-credit"][0]["artist"]["id"].as_str().filter(|id| is_mbid(id)).unwrap_or_default().to_string(),
+                kind: kind.into(),
+                year: g["first-release-date"].as_str().unwrap_or_default().get(..4).unwrap_or_default().to_string(),
+                votes: votes_for(g, tag),
+                listeners: None,
+                listens: None,
+            })
+        })
+        .collect()
+}
+
+/// Songs from a MusicBrainz recording search.
+fn songs_of(v: &Value, why: &str) -> Vec<TagSong> {
+    v["recordings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["video"].as_bool() != Some(true))
+        .filter_map(|r| {
+            let release = &r["releases"][0];
+            Some(TagSong {
+                mbid: r["id"].as_str().filter(|id| is_mbid(id))?.to_string(),
+                title: r["title"].as_str()?.to_string(),
+                artist: credit_of(r),
+                album: release["title"].as_str().unwrap_or_default().to_string(),
+                duration_ms: r["length"].as_u64().unwrap_or(0),
+                isrc: r["isrcs"][0].as_str().map(|i| crate::soundcloud::isrc_of(Some(i))).unwrap_or_default(),
+                listeners: None,
+                listens: None,
+                why: why.into(),
+                artwork: release["id"].as_str().filter(|id| is_mbid(id)).map(|id| format!("https://coverartarchive.org/release/{id}/front-250")).unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// "Song (Live)" and "song" are the same song for picking one of each.
+fn song_key(s: &TagSong) -> String {
+    let t: String = s.title.to_lowercase().split(['(', '[']).next().unwrap_or_default().chars().filter(|c| c.is_alphanumeric()).collect();
+    format!("{}|{t}", s.artist.to_lowercase())
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct Cache {
     /// "spotify:<id>" / "soundcloud:<urn>" -> the artist's MBID ("" = not in MusicBrainz).
@@ -97,6 +238,15 @@ struct Cache {
     /// MBID -> their picture, or None when none was found.
     #[serde(default)]
     pics: HashMap<String, (Option<String>, u64)>,
+    /// Tag -> albums and EPs with that tag.
+    #[serde(default)]
+    albums: HashMap<String, (Vec<TagAlbum>, u64)>,
+    /// Tag -> songs for that genre.
+    #[serde(default)]
+    songs: HashMap<String, (Vec<TagSong>, u64)>,
+    /// Every genre MusicBrainz knows.
+    #[serde(default)]
+    genre_names: (Vec<String>, u64),
 }
 
 pub struct Genres {
@@ -229,6 +379,8 @@ impl Genres {
     fn save(&self) {
         let bytes = {
             let mut c = self.cache.lock().unwrap();
+            c.albums.prune(MAX_PAGES);
+            c.songs.prune(MAX_PAGES);
             if c.pages.len() > MAX_PAGES {
                 let mut oldest: Vec<(String, u64)> = c.pages.iter().map(|(k, v)| (k.clone(), v.1)).collect();
                 oldest.sort_by_key(|x| x.1);
@@ -545,9 +697,220 @@ pub fn start_fill(app: &AppHandle) {
     });
 }
 
+
+/// Genre browsing beyond artists: the genres themselves, and albums and songs in a genre.
+impl Genres {
+    /// Listen and listener counts from ListenBrainz for recordings or release groups ("recording",
+    /// "release-group"), many per request. No account needed.
+    async fn popularity(&self, st: &AppState, entity: &str, mbids: &[String]) -> HashMap<String, (Option<u64>, Option<u64>)> {
+        let field = entity.replace('-', "_");
+        let mut out = HashMap::new();
+        for chunk in mbids.chunks(500) {
+            wait_turn(&self.lb_gate, Duration::from_millis(1100)).await;
+            let mut body = serde_json::Map::new();
+            body.insert(format!("{field}_mbids"), json!(chunk));
+            let res = st.http.post(format!("{LB}/popularity/{entity}")).header(reqwest::header::USER_AGENT, UA).json(&Value::Object(body)).send().await;
+            let Ok(res) = res else { break };
+            if !res.status().is_success() {
+                log::warn!("ListenBrainz {entity} popularity: HTTP {}", res.status());
+                break;
+            }
+            let Ok(v) = res.json::<Value>().await else { break };
+            for x in v.as_array().into_iter().flatten() {
+                if let Some(id) = x[format!("{field}_mbid").as_str()].as_str() {
+                    out.insert(id.to_string(), (x["total_user_count"].as_u64(), x["total_listen_count"].as_u64()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Albums and EPs tagged with a genre, most listened first.
+    pub async fn tag_albums(&self, st: &AppState, tag: &str) -> Result<Vec<TagAlbum>, String> {
+        let tag = clean_tag(tag).ok_or("Not a valid tag")?;
+        if let Some((list, at)) = self.cache.lock().unwrap().albums.get(&tag) {
+            if fresh(*at, PAGE_FOR) {
+                return Ok(list.clone());
+            }
+        }
+        let q = format!("tag:{} AND (primarytype:album OR primarytype:ep) AND status:official", quoted(&tag));
+        let v = self.mb(st, "/release-group", &[("query", q), ("limit", "100".into())]).await?.unwrap_or(Value::Null);
+        let mut list = albums_of(&v, &tag);
+        let ids: Vec<String> = list.iter().map(|a| a.mbid.clone()).collect();
+        let counts = self.popularity(st, "release-group", &ids).await;
+        for a in &mut list {
+            if let Some((users, listens)) = counts.get(&a.mbid) {
+                a.listeners = *users;
+                a.listens = *listens;
+            }
+        }
+        list.sort_by(|a, b| b.listeners.unwrap_or(0).cmp(&a.listeners.unwrap_or(0)).then(b.votes.cmp(&a.votes)));
+        self.cache.lock().unwrap().albums.insert(tag, (list.clone(), now_ms()));
+        self.save();
+        Ok(list)
+    }
+
+    /// Songs for a genre: the most played songs of its best-matching artists first (three each),
+    /// then songs tagged with the genre itself, most played first.
+    pub async fn tag_songs(&self, app: &AppHandle, st: &AppState, tag: &str) -> Result<Vec<TagSong>, String> {
+        let tag = clean_tag(tag).ok_or("Not a valid tag")?;
+        if let Some((list, at)) = self.cache.lock().unwrap().songs.get(&tag) {
+            if fresh(*at, PAGE_FOR) {
+                return Ok(list.clone());
+            }
+        }
+        let mut artists = self.tag_artists(app, st, &tag).await?;
+        artists.sort_by(|a, b| b.votes.cmp(&a.votes).then(b.listeners.unwrap_or(0).cmp(&a.listeners.unwrap_or(0))));
+        artists.truncate(8);
+
+        // Each artist's songs (a sample for very prolific ones), ranked by ListenBrainz listens.
+        let mut by_artist: Vec<Vec<TagSong>> = vec![];
+        for a in &artists {
+            let q = format!("arid:{} AND status:official AND NOT secondarytype:live AND NOT secondarytype:compilation", a.mbid);
+            if let Some(v) = self.mb(st, "/recording", &[("query", q), ("limit", "100".into())]).await? {
+                by_artist.push(songs_of(&v, "top"));
+            }
+        }
+        let tagged_q = format!("tag:{}", quoted(&tag));
+        let mut tagged = self.mb(st, "/recording", &[("query", tagged_q), ("limit", "100".into())]).await?.map(|v| songs_of(&v, "tagged")).unwrap_or_default();
+
+        let ids: Vec<String> = by_artist.iter().flatten().chain(tagged.iter()).map(|s| s.mbid.clone()).collect();
+        let counts = self.popularity(st, "recording", &ids).await;
+        let fill = |s: &mut TagSong| {
+            if let Some((users, listens)) = counts.get(&s.mbid) {
+                s.listeners = *users;
+                s.listens = *listens;
+            }
+        };
+        let by_listens = |a: &TagSong, b: &TagSong| b.listens.unwrap_or(0).cmp(&a.listens.unwrap_or(0));
+
+        let mut out: Vec<TagSong> = vec![];
+        let mut seen = std::collections::HashSet::new();
+        for mut songs in by_artist {
+            songs.iter_mut().for_each(fill);
+            songs.sort_by(by_listens);
+            let mut took = 0;
+            for s in songs.into_iter().filter(|s| s.listens.unwrap_or(0) > 0) {
+                if took == 3 {
+                    break;
+                }
+                if seen.insert(song_key(&s)) {
+                    out.push(s);
+                    took += 1;
+                }
+            }
+        }
+        tagged.iter_mut().for_each(fill);
+        tagged.sort_by(by_listens);
+        let mut took = 0;
+        for s in tagged {
+            if took == 40 {
+                break;
+            }
+            if seen.insert(song_key(&s)) {
+                out.push(s);
+                took += 1;
+            }
+        }
+        self.cache.lock().unwrap().songs.insert(tag, (out.clone(), now_ms()));
+        self.save();
+        Ok(out)
+    }
+
+    /// Every genre MusicBrainz knows (about 2,000), for the search box.
+    pub async fn genre_names(&self, st: &AppState) -> Result<Vec<String>, String> {
+        {
+            let c = self.cache.lock().unwrap();
+            if !c.genre_names.0.is_empty() && fresh(c.genre_names.1, 30 * DAY) {
+                return Ok(c.genre_names.0.clone());
+            }
+        }
+        let mut names: Vec<String> = vec![];
+        let mut offset = 0u64;
+        for _ in 0..40 {
+            let Some(v) = self.mb(st, "/genre/all", &[("limit", "100".into()), ("offset", offset.to_string())]).await? else { break };
+            let page: Vec<String> = v["genres"].as_array().into_iter().flatten().filter_map(|g| clean_tag(g["name"].as_str()?)).collect();
+            if page.is_empty() {
+                break;
+            }
+            offset += page.len() as u64;
+            names.extend(page);
+            if offset >= v["genre-count"].as_u64().unwrap_or(0) {
+                break;
+            }
+        }
+        names.sort();
+        names.dedup();
+        if !names.is_empty() {
+            self.cache.lock().unwrap().genre_names = (names.clone(), now_ms());
+            self.save();
+        }
+        Ok(names)
+    }
+
+    /// Whether an artist's tags are saved (and recent).
+    pub(crate) fn has_tags(&self, mbid: &str) -> bool {
+        self.cache.lock().unwrap().tags.get(mbid).is_some_and(|(_, at)| fresh(*at, TAGS_FOR))
+    }
+
+    /// The genres of the artists you follow, by how many of them have it, from what's already been
+    /// looked up (Release Radar looks everyone up in the background). Also how many are still to do.
+    pub fn my_genres(&self, artists: &[(String, String)]) -> Value {
+        let c = self.cache.lock().unwrap();
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        let mut pending = 0;
+        for (source, id) in artists {
+            let Some((mbid, _)) = c.ids.get(&format!("{source}:{id}")) else {
+                pending += 1;
+                continue;
+            };
+            if mbid.is_empty() {
+                continue;
+            }
+            let Some((tags, _)) = c.tags.get(mbid) else {
+                pending += 1;
+                continue;
+            };
+            for t in tags.iter().filter(|t| t.genre) {
+                *counts.entry(t.name.as_str()).or_default() += 1;
+            }
+        }
+        let mut list: Vec<(&str, usize)> = counts.into_iter().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        list.truncate(24);
+        json!({
+            "genres": list.iter().map(|(name, n)| json!({ "name": name, "artists": n })).collect::<Vec<_>>(),
+            "pending": pending,
+            "followed": artists.len(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn albums_and_songs_are_read() {
+        let v = json!({ "release-groups": [
+            { "id": "f27ec8db-af05-4f36-916e-3d57f91ecf5e", "title": "Blonde", "primary-type": "Album", "first-release-date": "2016-08-20",
+              "artist-credit": [{ "name": "Frank Ocean", "joinphrase": "", "artist": { "id": "e520459c-dff4-491d-a6e4-c97be35e0044" } }],
+              "tags": [{ "name": "Alternative R&B", "count": 4 }] },
+            { "id": "f27ec8db-af05-4f36-916e-3d57f91ecf5f", "title": "A Single", "primary-type": "Single" }
+        ]});
+        let a = albums_of(&v, "alternative r&b");
+        assert_eq!(a.len(), 1);
+        assert_eq!((a[0].title.as_str(), a[0].artist.as_str(), a[0].year.as_str(), a[0].votes), ("Blonde", "Frank Ocean", "2016", 4));
+        let r = json!({ "recordings": [
+            { "id": "13dd61c7-ce73-4e97-9f0c-9f0e53144411", "title": "Closer", "length": 373133, "isrcs": ["USIR19400001"],
+              "artist-credit": [{ "name": "A", "joinphrase": " & " }, { "name": "B" }], "releases": [{ "id": "ba8701ba-dc7c-4bca-9c83-846ee8c3d576", "title": "TDS" }] },
+            { "id": "13dd61c7-ce73-4e97-9f0c-9f0e53144412", "title": "Video", "video": true }
+        ]});
+        let s = songs_of(&r, "top");
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].artist.as_str(), s[0].isrc.as_str(), s[0].album.as_str()), ("A & B", "USIR19400001", "TDS"));
+        assert_eq!(song_key(&TagSong { title: "Closer (Live)".into(), ..s[0].clone() }), song_key(&s[0]));
+    }
 
     #[test]
     fn mbids_and_tags_are_checked() {

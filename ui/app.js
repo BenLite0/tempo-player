@@ -2,7 +2,7 @@ import { api, listen, coverUrl } from './api.js';
 import { Player, pickSpotifyDevice } from './player.js';
 import { Group, parseInvite } from './group.js';
 import { InAppSpotify } from './spotify-sdk.js';
-import { rank, queryFor, describe, sameRecording } from './match.js';
+import { rank, queryFor, describe, sameRecording, norm } from './match.js';
 
 // ---------------------------------------------------------------- helpers
 const $ = (s, el = document) => el.querySelector(s);
@@ -140,7 +140,8 @@ function renderNav() {
     : [`<button class="nav-item connect" data-action="sc-connect">${sc.invite ? 'Sign in to see your likes' : 'Connect SoundCloud'}</button>`];
   const who = (x) => (x.connected ? `<span class="who">${esc(x.name || '')}</span>` : '');
   const radarItems = sp.connected || sc.connected
-    ? [navItem({ view: { type: 'radar' }, icon: I.radar, label: 'Release Radar', count: state.radarUnseen || null })]
+    ? [navItem({ view: { type: 'radar' }, icon: I.radar, label: 'Release Radar', count: state.radarUnseen || null }),
+       navItem({ view: { type: 'genres' }, icon: I.wave, label: 'Genres', also: ['tag'] })]
     : [];
   $('#nav').innerHTML =
     (radarItems.length ? section('discover', 'Discover', 'var(--accent)', '', radarItems) : '') +
@@ -181,6 +182,7 @@ document.addEventListener('click', (e) => {
     if (a === 'mix-add-all') return addViewToMix(act);
     if (a === 'follow') return toggleFollow(act);
     if (a === 'tag-sort') return setTagSort(act.dataset.sort);
+    if (a === 'album-sort') return setAlbumSort(act.dataset.sort);
     if (a === 'radar-kind') return setRadarKind(act.dataset.kind);
     if (a === 'radar-features') return toggleRadarFeatures();
     if (a === 'radar-refresh') return refreshRadar();
@@ -221,7 +223,8 @@ const VIEWS = {
   'sc-likes': () => ({ kicker: 'SoundCloud', title: 'Likes', icon: I.heart, tint: 'soundcloud', sub: 'Originals are used when the artist allows downloads', load: (c) => api.soundcloud.likes(c) }),
   'sc-mine': () => ({ kicker: 'SoundCloud', title: 'My uploads', icon: I.upload, tint: 'soundcloud', load: (c) => api.soundcloud.mine(c) }),
   'sc-pl': (v) => ({ kicker: 'SoundCloud playlist', title: v.name, art: v.artwork, tint: 'soundcloud', load: (c) => api.soundcloud.playlist(v.id, c) }),
-  tag: (v) => tagView(v.name),
+  tag: (v) => (v.tab === 'albums' ? tagAlbumsView(v.name) : v.tab === 'songs' ? tagSongsView(v.name) : tagView(v.name)),
+  genres: () => genresView(),
   radar: () => radarView(),
   'sp-playlists': () => playlistsView('spotify'),
   'sc-playlists': () => playlistsView('soundcloud'),
@@ -428,6 +431,9 @@ function visibleTracks() {
 }
 
 function qualityBadges(t) {
+  if (t.source === 'musicbrainz') {
+    return t._finding ? '<span class="badge">Finding…</span>' : '<span class="badge warn" title="Not found on Spotify, SoundCloud or in your music">Not on your services</span>';
+  }
   if (t.source === 'local') {
     if (!t.playable) return `<span class="badge warn" title="${esc(t.unplayableReason)}">Unsupported</span>`;
     return `<span class="badge ${t.lossless ? 'hq' : ''}">${esc(t.quality)}</span>`;
@@ -442,6 +448,7 @@ function qualityBadges(t) {
 }
 
 function rowActions(t) {
+  if (t.source === 'musicbrainz') return ''; // still being looked for on your services
   const guest = group.role === 'guest';
   let a = guest
     ? `<button class="icon-btn" data-row="queue" title="Add to the host's queue">${I.queue}</button>`
@@ -495,7 +502,7 @@ function drawTracks(emptyHtml = '') {
   }
   $('#view-body').innerHTML = `<div class="tracks">
       <div class="thead"><div style="text-align:right">#</div><div>Title</div><div>${state.view.type === 'history' ? 'Played' : 'Album'}</div><div>Quality</div><div style="text-align:right">Time</div><div></div></div>
-      ${list.map(rowHtml).join('')}
+      ${list.map((t, i) => (t._group && !state.filter ? `<div class="row-group">${esc(t._group)}</div>` : '') + rowHtml(t, i)).join('')}
     </div>
     ${state.next != null && !state.filter ? `<div class="load-more" id="load-more">${
       moreFailed === state.viewToken ? '<button class="btn" data-more-retry>Couldn’t load more. Try again</button>'
@@ -1490,11 +1497,16 @@ const tagOrder = {
 const sortButtons = () =>
   TAG_SORTS.map(([k, label]) => `<button class="btn${tagSort === k ? ' on' : ''}" data-action="tag-sort" data-sort="${k}">${label}</button>`).join('');
 
+/** Artists / Albums / Songs, at the top of a genre's page. */
+const tagTabs = (on) =>
+  [['artists', 'Artists'], ['albums', 'Albums'], ['songs', 'Songs']]
+    .map(([k, label]) => `<button class="btn tab${on === k ? ' on' : ''}" data-tab="${k}">${label}</button>`).join('') + '<span class="tab-gap"></span>';
+
 function tagView(name) {
   return {
     kicker: 'Genre', title: name, icon: I.wave, tint: '', noPlay: true, noMixAll: true, filter: false,
     sub: 'Artists with this tag on MusicBrainz',
-    actions: sortButtons(),
+    actions: tagTabs('artists') + sortButtons(),
     load: async () => {
       tagPage = { name, artists: await api.genres.tagArtists(name) };
       return { tracks: [], next: null };
@@ -1528,10 +1540,12 @@ function tagGrid() {
     <p class="tag-credit">Genres and tags from <a data-href="https://musicbrainz.org/tag/${encodeURIComponent(tagPage.name)}">MusicBrainz</a> (CC BY-NC-SA 3.0). Listener counts from ListenBrainz; follower counts from SoundCloud.</p>`;
 }
 
+const onArtistsTab = () => state.view.type === 'tag' && (!state.view.tab || state.view.tab === 'artists');
+
 function setTagSort(k) {
   tagSort = k;
   document.querySelectorAll('[data-action="tag-sort"]').forEach((b) => b.classList.toggle('on', b.dataset.sort === k));
-  if (state.view.type === 'tag') $('#view-extra').innerHTML = tagGrid();
+  if (onArtistsTab()) $('#view-extra').innerHTML = tagGrid();
 }
 
 const openTagArtist = guard(async (mbid, name) => {
@@ -1547,10 +1561,10 @@ let tagRedraw = 0;
 listen('genres://sc', ({ mbid, urn, followers, image } = {}) => {
   const a = tagPage?.artists.find((x) => x.mbid === mbid);
   if (a) Object.assign(a, { scFollowers: followers ?? null, scUrn: urn ?? '', image: image || null, pending: false });
-  if (state.view.type !== 'tag' || tagRedraw) return;
+  if (!onArtistsTab() || tagRedraw) return;
   tagRedraw = setTimeout(() => {
     tagRedraw = 0;
-    if (state.view.type === 'tag') $('#view-extra').innerHTML = tagGrid();
+    if (onArtistsTab()) $('#view-extra').innerHTML = tagGrid();
   }, 1000);
 });
 
@@ -1650,6 +1664,203 @@ function followingView(source) {
   };
 }
 
+
+
+// ---------------------------------------------------------------- genres page
+// Discover → Genres: the genres of the artists you follow, then well-known ones, and a search box
+// for the other ~2,000 MusicBrainz genres (any tag works too).
+const WELL_KNOWN = [
+  'pop', 'rock', 'hip hop', 'contemporary r&b', 'electronic', 'house', 'techno', 'drum and bass', 'dubstep', 'trap', 'drill',
+  'jazz', 'soul', 'neo soul', 'funk', 'disco', 'blues', 'country', 'folk', 'singer-songwriter', 'indie rock', 'alternative rock',
+  'punk rock', 'emo', 'heavy metal', 'shoegaze', 'ambient', 'synth-pop', 'hyperpop', 'grime', 'uk garage', 'trance',
+  'k-pop', 'j-pop', 'reggae', 'reggaeton', 'afrobeats', 'latin pop', 'gospel', 'classical'
+];
+let genreNames = null; // every MusicBrainz genre, once loaded
+let myGenres = null;
+let genreQuery = '';
+
+const genreTint = (name) => TILE_TINTS[[...name].reduce((h, c) => h + c.charCodeAt(0), 0) % TILE_TINTS.length];
+const genreTile = (name, sub = '') =>
+  `<button class="genre-tile" data-genre="${esc(name)}" style="background:${genreTint(name)}"><span>${esc(name)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</button>`;
+
+function genresView() {
+  return {
+    kicker: 'Discover', title: 'Genres', icon: I.wave, tint: '', noPlay: true, noMixAll: true, filter: false,
+    sub: 'Browse artists, albums and songs by genre',
+    actions: `<input class="filter genre-search" id="genre-search" placeholder="Search genres" value="${esc(genreQuery)}" />`,
+    load: async () => {
+      myGenres = await api.genres.mine().catch(() => null);
+      return { tracks: [], next: null };
+    },
+    empty: ' ',
+    extra: genresGrid
+  };
+}
+
+/** Genres matching what's typed, closest first; what was typed itself comes last (any tag works). */
+function genreHits(text) {
+  const q = norm(text);
+  const all = genreNames?.length ? genreNames : WELL_KNOWN;
+  const hits = all.filter((g) => norm(g).includes(q)).sort((a, b) => norm(a).indexOf(q) - norm(b).indexOf(q) || a.length - b.length).slice(0, 40);
+  const typed = text.trim().toLowerCase();
+  if (!hits.includes(typed)) hits.push(typed);
+  return hits;
+}
+
+function genresGrid() {
+  let out = '';
+  if (norm(genreQuery)) {
+    const hits = genreHits(genreQuery);
+    out += `<section class="cards"><h3>Matching genres</h3>${genreNames ? '' : '<p class="tag-note">Loading the full list of genres…</p>'}<div class="genre-grid">${hits.map((g) => genreTile(g)).join('')}</div></section>`;
+    return out;
+  }
+  const mine = myGenres?.genres || [];
+  if (mine.length) {
+    out += `<section class="cards"><h3>Your genres</h3><p class="tag-note">From the artists you follow${myGenres.pending ? `. Still looking up ${myGenres.pending} of ${myGenres.followed} in the background` : ''}.</p>
+      <div class="genre-grid">${mine.map((g) => genreTile(g.name, `${g.artists} artist${g.artists === 1 ? '' : 's'} you follow`)).join('')}</div></section>`;
+  } else if (myGenres?.followed || myGenres?.pending) {
+    out += `<p class="tag-note">Your genres show up here as Tempo looks up the artists you follow in the background.</p>`;
+  }
+  out += `<section class="cards"><h3>Well-known genres</h3><div class="genre-grid">${WELL_KNOWN.map((g) => genreTile(g)).join('')}</div></section>`;
+  out += `<p class="tag-credit">Genres from <a data-href="https://musicbrainz.org/genres">MusicBrainz</a> (CC BY-NC-SA 3.0).</p>`;
+  return out;
+}
+
+$('#view-header').addEventListener('input', (e) => {
+  if (e.target.id !== 'genre-search') return;
+  genreQuery = e.target.value;
+  if (genreQuery && !genreNames) {
+    genreNames = [];
+    api.genres.all().then((list) => {
+      genreNames = list;
+      if (state.view.type === 'genres') $('#view-extra').innerHTML = genresGrid();
+    }, () => (genreNames = null));
+  }
+  $('#view-extra').innerHTML = genresGrid();
+});
+$('#view-header').addEventListener('keydown', (e) => {
+  if (e.target.id !== 'genre-search' || e.key !== 'Enter' || !e.target.value.trim()) return;
+  go({ type: 'tag', name: genreHits(e.target.value)[0] });
+});
+
+// ---------------------------------------------------------------- a genre's albums
+let tagAlbums = null; // { name, albums }
+let albumSort = 'listeners';
+const albumSortButtons = () =>
+  [['listeners', 'Most listeners'], ['match', 'Best match']].map(([k, l]) => `<button class="btn${albumSort === k ? ' on' : ''}" data-action="album-sort" data-sort="${k}">${l}</button>`).join('');
+
+function tagAlbumsView(name) {
+  return {
+    kicker: 'Genre', title: name, icon: I.wave, tint: '', noPlay: true, noMixAll: true, filter: false,
+    sub: 'Albums and EPs with this tag on MusicBrainz',
+    actions: tagTabs('albums') + albumSortButtons(),
+    load: async () => {
+      tagAlbums = { name, albums: await api.genres.tagAlbums(name) };
+      return { tracks: [], next: null };
+    },
+    empty: ' ',
+    extra: albumGrid
+  };
+}
+
+function albumGrid() {
+  if (!tagAlbums) return '';
+  const order = albumSort === 'match'
+    ? (a, b) => b.votes - a.votes || (b.listeners ?? -1) - (a.listeners ?? -1)
+    : (a, b) => (b.listeners ?? -1) - (a.listeners ?? -1) || b.votes - a.votes;
+  const list = [...tagAlbums.albums].sort(order);
+  if (!list.length) return `<div class="empty">${I.disc}<h3>No albums with this tag yet</h3><p>MusicBrainz doesn't have albums tagged “${esc(tagAlbums.name)}”. Try the Artists or Songs tab.</p></div>`;
+  const tile = (a) => `<button class="tile" data-tag-album="${esc(a.mbid)}" title="${esc(`${a.title} · ${a.artist}`)}">
+      <div class="tile-art" style="background-image:${cssUrl(a.artwork)}">${I.disc}</div>
+      <div class="tile-title">${esc(a.title)}</div><div class="tile-sub">${esc(a.artist)}</div>
+      <div class="tile-sub">${esc([a.kind === 'ep' ? 'EP' : '', a.year, a.listeners != null ? `${compact.format(a.listeners)} listeners` : ''].filter(Boolean).join(' · '))}</div></button>`;
+  return `<section class="cards"><h3>${list.length} albums</h3><div class="card-grid">${list.map(tile).join('')}</div></section>
+    <p class="tag-credit">Albums and tags from <a data-href="https://musicbrainz.org/tag/${encodeURIComponent(tagAlbums.name)}">MusicBrainz</a> (CC BY-NC-SA 3.0). Listener counts from ListenBrainz; cover art from the Cover Art Archive.</p>`;
+}
+
+function setAlbumSort(k) {
+  albumSort = k;
+  document.querySelectorAll('[data-action="album-sort"]').forEach((b) => b.classList.toggle('on', b.dataset.sort === k));
+  if (state.view.type === 'tag' && state.view.tab === 'albums') $('#view-extra').innerHTML = albumGrid();
+}
+
+/** Opens a genre page's album on Spotify, or its artist on SoundCloud. */
+const openTagAlbum = guard(async (mbid) => {
+  const a = tagAlbums?.albums.find((x) => x.mbid === mbid);
+  if (!a) return;
+  if (state.sp.connected) {
+    const main = splitArtists(a.artist)[0] || a.artist;
+    const r = await api.spotify.search(`album:"${a.title.replace(/"/g, '')}" artist:"${main.replace(/"/g, '')}"`).catch(() => ({ tracks: [] }));
+    const want = norm(a.title);
+    const hit = r.tracks.find((t) => norm(t.album) === want) || r.tracks.find((t) => norm(t.album).startsWith(want));
+    if (hit?.albumId) return go({ type: 'sp-album', id: hit.albumId, name: hit.album, artwork: hit.artwork });
+  }
+  if (a.artistMbid) {
+    const where = await api.genres.open(a.artistMbid, a.artist).catch(() => ({}));
+    if (where.soundcloud && state.sc.connected) {
+      toast(`“${a.title}” isn't on Spotify here; opening ${a.artist} on SoundCloud`, { ms: 3500 });
+      return go({ type: 'sc-artist', id: where.soundcloud, name: a.artist });
+    }
+    if (where.spotify && state.sp.connected) {
+      toast(`Couldn't find “${a.title}” on Spotify; opening ${a.artist}`, { ms: 3500 });
+      return go({ type: 'sp-artist', id: where.spotify, name: a.artist });
+    }
+  }
+  toast(`Couldn't find “${a.title}” on your services`, { error: true });
+});
+
+$('#view-extra').addEventListener('click', (e) => {
+  const el = e.target.closest('[data-tag-album]');
+  if (el) openTagAlbum(el.dataset.tagAlbum);
+});
+
+// ---------------------------------------------------------------- a genre's songs
+// Songs come from MusicBrainz; each is then found on your Spotify, SoundCloud or own music (the
+// same matching Listen together uses), one at a time so it stays gentle on Spotify's limits.
+function tagSongsView(name) {
+  return {
+    kicker: 'Genre', title: name, icon: I.wave, tint: '', filter: true,
+    sub: 'The most played songs of its best-matching artists, then songs tagged with it',
+    actions: tagTabs('songs'),
+    load: async () => {
+      const token = state.viewToken;
+      const songs = await api.genres.tagSongs(name);
+      let last = null;
+      const list = songs.map((s) => {
+        const t = {
+          id: `mb:${s.mbid}`, source: 'musicbrainz', title: s.title, artist: s.artist, album: s.album, durationMs: s.durationMs,
+          isrc: s.isrc || '', artwork: s.artwork, access: 'blocked', _finding: true, unplayableReason: 'Still looking for this song on your services',
+          _group: s.why !== last ? (s.why === 'top' ? 'Top songs of its artists' : 'Tagged with this genre') : ''
+        };
+        last = s.why;
+        return t;
+      });
+      setTimeout(() => findSongs(list, token), 0);
+      return { tracks: list, next: null };
+    },
+    empty: `<div class="empty">${I.list}<h3>No songs found for this genre</h3><p>MusicBrainz doesn't have enough about this genre yet. Try the Artists tab.</p></div>`
+  };
+}
+
+async function findSongs(list, token) {
+  let timer = 0;
+  const redraw = () => {
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = 0;
+      if (token === state.viewToken) drawTracks(), markPlaying();
+    }, 300);
+  };
+  for (let i = 0; i < list.length && token === state.viewToken; i++) {
+    const want = list[i];
+    const found = await resolveForMe(want).catch(() => null);
+    if (token !== state.viewToken) return;
+    list[i] = found
+      ? { ...found, _group: want._group }
+      : { ...want, _finding: false, unplayableReason: 'Not found on Spotify, SoundCloud or in your music' };
+    redraw();
+  }
+}
 
 // ---------------------------------------------------------------- release radar
 // New releases from the artists you follow (the last 8 weeks, from Spotify and SoundCloud), and
@@ -2252,7 +2463,7 @@ async function pickMix(anchor) {
 const addViewToMix = guard(async (btn) => {
   const id = await pickMix(btn);
   if (!id) return;
-  let tracks = visibleTracks().slice();
+  let tracks = visibleTracks().filter((t) => t.source !== 'musicbrainz');
   // Fetch the rest of a paged list (Spotify/SoundCloud) unless the user is filtering.
   if (!state.filter && state.next != null && state.loader) {
     const loader = state.loader, viewToken = state.viewToken;
