@@ -1,0 +1,518 @@
+//! Genre tags for artists, and artists by genre.
+//!
+//! - MusicBrainz (free, no login) says which artist is which, through the Spotify and SoundCloud
+//!   links its community attaches to artists, and which genres and tags each artist has.
+//!   Its tag data is CC BY-NC-SA 3.0: the UI credits it wherever it shows it.
+//! - ListenBrainz gives listener counts for a whole page of artists in one request, so a genre
+//!   page has an order straight away.
+//! - SoundCloud follower counts are filled in afterwards, slowly, in the background: one artist
+//!   every few seconds, pausing whenever SoundCloud has asked Tempo to slow down, so playback
+//!   never waits on it. Each artist is looked up once and remembered.
+//!
+//! Everything is cached in `genres.json`. MusicBrainz and ListenBrainz each get at most one
+//! request a second, with a User-Agent naming Tempo, as both services ask.
+use crate::settings::{now_ms, write_atomic};
+use crate::state::AppState;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+
+const MB: &str = "https://musicbrainz.org/ws/2";
+const LB: &str = "https://api.listenbrainz.org/1";
+const UA: &str = concat!("Tempo/", env!("CARGO_PKG_VERSION"), " ( https://github.com/BenLite0/tempo-player )");
+const DAY: u64 = 86_400_000;
+/// How long each kind of answer is trusted.
+const IDS_FOR: u64 = 30 * DAY;
+const TAGS_FOR: u64 = 14 * DAY;
+const PAGE_FOR: u64 = 7 * DAY;
+const SC_FOR: u64 = 30 * DAY;
+/// Gap between background SoundCloud lookups (each is one MusicBrainz and one SoundCloud request).
+const FILL_GAP: Duration = Duration::from_secs(6);
+const MAX_PAGES: usize = 200;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Tag {
+    pub name: String,
+    pub count: i64,
+    /// One of MusicBrainz's curated genres (the rest are free-form tags).
+    pub genre: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Links {
+    pub spotify: Option<String>,
+    pub soundcloud: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ScHit {
+    pub urn: String,
+    pub followers: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TagArtist {
+    pub mbid: String,
+    pub name: String,
+    #[serde(default)]
+    pub note: String,
+    /// How many MusicBrainz users gave the artist this tag.
+    #[serde(default)]
+    pub votes: i64,
+    pub listeners: Option<u64>,
+    pub listens: Option<u64>,
+    /// Filled in from the SoundCloud cache when the page is handed to the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sc_followers: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sc_urn: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Cache {
+    /// "spotify:<id>" / "soundcloud:<urn>" -> the artist's MBID ("" = not in MusicBrainz).
+    ids: HashMap<String, (String, u64)>,
+    tags: HashMap<String, (Vec<Tag>, u64)>,
+    pages: HashMap<String, (Vec<TagArtist>, u64)>,
+    links: HashMap<String, (Links, u64)>,
+    /// MBID -> their SoundCloud profile, or None when none was found.
+    sc: HashMap<String, (Option<ScHit>, u64)>,
+}
+
+pub struct Genres {
+    path: PathBuf,
+    cache: Mutex<Cache>,
+    mb_gate: tokio::sync::Mutex<Option<Instant>>,
+    lb_gate: tokio::sync::Mutex<Option<Instant>>,
+    /// Artists waiting for a SoundCloud follower count: (MBID, name), next first.
+    queue: Mutex<VecDeque<(String, String)>>,
+    filling: AtomicBool,
+}
+
+fn fresh(at: u64, for_ms: u64) -> bool {
+    now_ms().saturating_sub(at) < for_ms
+}
+
+pub fn is_mbid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+/// A tag as MusicBrainz writes them: lower case, single spaces.
+pub fn clean_tag(t: &str) -> Option<String> {
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    (!t.is_empty() && t.chars().count() <= 60 && !t.chars().any(|c| c.is_control())).then_some(t)
+}
+
+/// Quotes a value for a MusicBrainz (Lucene) search.
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Spotify artist id and SoundCloud profile link from an artist's MusicBrainz relations.
+fn links_of(v: &Value) -> Links {
+    let mut l = Links::default();
+    for r in v["relations"].as_array().into_iter().flatten() {
+        let Some(url) = r["url"]["resource"].as_str() else { continue };
+        if let Some(rest) = url.strip_prefix("https://open.spotify.com/artist/") {
+            let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            if !id.is_empty() && l.spotify.is_none() {
+                l.spotify = Some(id);
+            }
+        } else if url.starts_with("https://soundcloud.com/") && l.soundcloud.is_none() {
+            l.soundcloud = Some(url.trim_end_matches('/').to_string());
+        }
+    }
+    l
+}
+
+/// An artist's genres first (most votes first), then other tags with votes, up to 8.
+fn tags_of(v: &Value) -> Vec<Tag> {
+    let list = |key: &str, genre: bool| -> Vec<Tag> {
+        let mut out: Vec<Tag> = v[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| Some(Tag { name: clean_tag(t["name"].as_str()?)?, count: t["count"].as_i64().unwrap_or(0), genre }))
+            .filter(|t| t.count > 0)
+            .collect();
+        out.sort_by(|a, b| b.count.cmp(&a.count));
+        out
+    };
+    let mut tags = list("genres", true);
+    for t in list("tags", false) {
+        if !tags.iter().any(|g| g.name == t.name) {
+            tags.push(t);
+        }
+    }
+    tags.truncate(8);
+    tags
+}
+
+/// Artists from a MusicBrainz tag search, with how many people gave each one that tag.
+fn tag_artists_of(v: &Value, tag: &str) -> Vec<TagArtist> {
+    v["artists"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let mbid = a["id"].as_str().filter(|id| is_mbid(id))?.to_string();
+            let votes = a["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|t| t["name"].as_str().and_then(clean_tag).as_deref() == Some(tag))
+                .and_then(|t| t["count"].as_i64())
+                .unwrap_or(0);
+            let note = [a["disambiguation"].as_str(), a["country"].as_str()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            Some(TagArtist {
+                mbid,
+                name: a["name"].as_str()?.to_string(),
+                note,
+                votes,
+                listeners: None,
+                listens: None,
+                sc_followers: None,
+                sc_urn: None,
+            })
+        })
+        .collect()
+}
+
+async fn wait_turn(gate: &tokio::sync::Mutex<Option<Instant>>, gap: Duration) {
+    let mut last = gate.lock().await;
+    if let Some(t) = *last {
+        let since = t.elapsed();
+        if since < gap {
+            tokio::time::sleep(gap - since).await;
+        }
+    }
+    *last = Some(Instant::now());
+}
+
+impl Genres {
+    pub fn open(data_dir: &Path) -> Self {
+        let path = data_dir.join("genres.json");
+        let cache = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Self {
+            path,
+            cache: Mutex::new(cache),
+            mb_gate: tokio::sync::Mutex::new(None),
+            lb_gate: tokio::sync::Mutex::new(None),
+            queue: Mutex::new(VecDeque::new()),
+            filling: AtomicBool::new(false),
+        }
+    }
+
+    fn save(&self) {
+        let bytes = {
+            let mut c = self.cache.lock().unwrap();
+            if c.pages.len() > MAX_PAGES {
+                let mut oldest: Vec<(String, u64)> = c.pages.iter().map(|(k, v)| (k.clone(), v.1)).collect();
+                oldest.sort_by_key(|x| x.1);
+                for (k, _) in oldest.into_iter().take(c.pages.len() - MAX_PAGES) {
+                    c.pages.remove(&k);
+                }
+            }
+            serde_json::to_vec(&*c)
+        };
+        if let Ok(b) = bytes {
+            if let Err(e) = write_atomic(&self.path, b) {
+                log::warn!("genres cache: {e}");
+            }
+        }
+    }
+
+    /// GET from MusicBrainz, one request a second. None when it has no such thing (404).
+    async fn mb(&self, st: &AppState, path: &str, query: &[(&str, String)]) -> Result<Option<Value>, String> {
+        for attempt in 0..2 {
+            wait_turn(&self.mb_gate, Duration::from_millis(1100)).await;
+            let res = st
+                .http
+                .get(format!("{MB}{path}"))
+                .query(query)
+                .query(&[("fmt", "json")])
+                .header(reqwest::header::USER_AGENT, UA)
+                .header("accept", "application/json")
+                .send()
+                .await
+                .map_err(|e| format!("Couldn't reach MusicBrainz: {e}"))?;
+            match res.status().as_u16() {
+                200 => return res.json().await.map(Some).map_err(|e| format!("MusicBrainz: {e}")),
+                404 | 400 => return Ok(None),
+                503 | 429 if attempt == 0 => tokio::time::sleep(Duration::from_secs(3)).await,
+                code => return Err(format!("MusicBrainz: HTTP {code}")),
+            }
+        }
+        Err("MusicBrainz is busy right now. Try again in a moment.".into())
+    }
+
+    /// ListenBrainz listener and listen counts for many artists, 50 per request.
+    async fn listeners(&self, st: &AppState, mbids: &[String]) -> HashMap<String, (Option<u64>, Option<u64>)> {
+        let mut out = HashMap::new();
+        for chunk in mbids.chunks(50) {
+            wait_turn(&self.lb_gate, Duration::from_millis(1100)).await;
+            let res = st.http.post(format!("{LB}/popularity/artist")).header(reqwest::header::USER_AGENT, UA).json(&json!({ "artist_mbids": chunk })).send().await;
+            let res = match res {
+                Ok(r) if r.status().is_success() => r,
+                Ok(r) => {
+                    log::warn!("ListenBrainz popularity: HTTP {}", r.status());
+                    break;
+                }
+                Err(e) => {
+                    log::warn!("ListenBrainz popularity: {e}");
+                    break;
+                }
+            };
+            let Ok(v) = res.json::<Value>().await else { break };
+            for a in v.as_array().into_iter().flatten() {
+                if let Some(id) = a["artist_mbid"].as_str() {
+                    out.insert(id.to_string(), (a["total_user_count"].as_u64(), a["total_listen_count"].as_u64()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The MusicBrainz artist behind a Spotify or SoundCloud artist page. Their link in
+    /// MusicBrainz finds them exactly; an exact, unambiguous name is the fallback.
+    async fn mbid_for(&self, st: &AppState, source: &str, id: &str, name: &str, link: Option<&str>) -> Result<Option<String>, String> {
+        let key = format!("{source}:{id}");
+        if let Some((m, at)) = self.cache.lock().unwrap().ids.get(&key) {
+            if fresh(*at, IDS_FOR) {
+                return Ok((!m.is_empty()).then(|| m.clone()));
+            }
+        }
+        let url = match source {
+            "spotify" if id.bytes().all(|b| b.is_ascii_alphanumeric()) && !id.is_empty() && id.len() <= 40 => Some(format!("https://open.spotify.com/artist/{id}")),
+            "soundcloud" => link.filter(|l| l.starts_with("https://soundcloud.com/") && l.len() < 300).map(|l| l.trim_end_matches('/').to_string()),
+            _ => None,
+        };
+        let mut found = None;
+        if let Some(url) = url {
+            if let Some(v) = self.mb(st, "/url", &[("resource", url), ("inc", "artist-rels".into())]).await? {
+                found = v["relations"].as_array().into_iter().flatten().find_map(|r| r["artist"]["id"].as_str().filter(|x| is_mbid(x)).map(String::from));
+            }
+        }
+        let name = name.trim();
+        if found.is_none() && !name.is_empty() && name.chars().count() <= 200 {
+            if let Some(v) = self.mb(st, "/artist", &[("query", format!("artist:{}", quoted(name))), ("limit", "5".into())]).await? {
+                let exact: Vec<&Value> = v["artists"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|a| a["score"].as_i64().unwrap_or(0) >= 95 && a["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+                    .collect();
+                // Two artists with the same name: rather none than the wrong one.
+                if exact.len() == 1 {
+                    found = exact[0]["id"].as_str().filter(|x| is_mbid(x)).map(String::from);
+                }
+            }
+        }
+        self.cache.lock().unwrap().ids.insert(key, (found.clone().unwrap_or_default(), now_ms()));
+        self.save();
+        Ok(found)
+    }
+
+    /// Genres and tags for the artist on a Spotify or SoundCloud artist page.
+    pub async fn artist_tags(&self, st: &AppState, source: &str, id: &str, name: &str, link: Option<&str>) -> Result<Value, String> {
+        let Some(mbid) = self.mbid_for(st, source, id, name, link).await? else {
+            return Ok(Value::Null);
+        };
+        let cached = self.cache.lock().unwrap().tags.get(&mbid).filter(|(_, at)| fresh(*at, TAGS_FOR)).map(|(t, _)| t.clone());
+        let tags = match cached {
+            Some(t) => t,
+            None => {
+                let v = self.mb(st, &format!("/artist/{mbid}"), &[("inc", "genres tags url-rels".into())]).await?.unwrap_or(Value::Null);
+                let tags = tags_of(&v);
+                {
+                    let mut c = self.cache.lock().unwrap();
+                    c.tags.insert(mbid.clone(), (tags.clone(), now_ms()));
+                    c.links.insert(mbid.clone(), (links_of(&v), now_ms()));
+                }
+                self.save();
+                tags
+            }
+        };
+        Ok(json!({ "mbid": mbid, "tags": tags }))
+    }
+
+    /// Artists with a tag, most listened first (ListenBrainz), with any SoundCloud follower
+    /// counts already known. Starts filling in the rest in the background.
+    pub async fn tag_artists(&self, app: &AppHandle, st: &AppState, tag: &str) -> Result<Vec<TagArtist>, String> {
+        let tag = clean_tag(tag).ok_or("Not a valid tag")?;
+        let cached = self.cache.lock().unwrap().pages.get(&tag).filter(|(_, at)| fresh(*at, PAGE_FOR)).map(|(p, _)| p.clone());
+        let mut list = match cached {
+            Some(p) => p,
+            None => {
+                let v = self.mb(st, "/artist", &[("query", format!("tag:{}", quoted(&tag))), ("limit", "100".into())]).await?.unwrap_or(Value::Null);
+                let mut list = tag_artists_of(&v, &tag);
+                let ids: Vec<String> = list.iter().map(|a| a.mbid.clone()).collect();
+                let counts = self.listeners(st, &ids).await;
+                for a in &mut list {
+                    if let Some((users, listens)) = counts.get(&a.mbid) {
+                        a.listeners = *users;
+                        a.listens = *listens;
+                    }
+                }
+                list.sort_by(|a, b| b.listeners.unwrap_or(0).cmp(&a.listeners.unwrap_or(0)).then(b.votes.cmp(&a.votes)));
+                self.cache.lock().unwrap().pages.insert(tag.clone(), (list.clone(), now_ms()));
+                self.save();
+                list
+            }
+        };
+        // Follower counts found so far, and the rest queued, this page's top artists first.
+        let mut missing = vec![];
+        {
+            let c = self.cache.lock().unwrap();
+            for a in &mut list {
+                match c.sc.get(&a.mbid) {
+                    Some((hit, at)) if fresh(*at, SC_FOR) => {
+                        a.sc_followers = hit.as_ref().and_then(|h| h.followers);
+                        a.sc_urn = hit.as_ref().map(|h| h.urn.clone());
+                    }
+                    _ => missing.push((a.mbid.clone(), a.name.clone())),
+                }
+            }
+        }
+        if !missing.is_empty() {
+            {
+                let mut q = self.queue.lock().unwrap();
+                q.retain(|(m, _)| !missing.iter().any(|(x, _)| x == m));
+                for item in missing.into_iter().rev() {
+                    q.push_front(item);
+                }
+                q.truncate(1000);
+            }
+            start_fill(app);
+        }
+        Ok(list)
+    }
+
+    /// An artist's Spotify id and SoundCloud profile link, from MusicBrainz.
+    pub async fn links(&self, st: &AppState, mbid: &str) -> Result<Links, String> {
+        if !is_mbid(mbid) {
+            return Err("Not a MusicBrainz artist".into());
+        }
+        if let Some((l, at)) = self.cache.lock().unwrap().links.get(mbid) {
+            if fresh(*at, IDS_FOR) {
+                return Ok(l.clone());
+            }
+        }
+        let v = self.mb(st, &format!("/artist/{mbid}"), &[("inc", "url-rels".into())]).await?.unwrap_or(Value::Null);
+        let l = links_of(&v);
+        self.cache.lock().unwrap().links.insert(mbid.to_string(), (l.clone(), now_ms()));
+        self.save();
+        Ok(l)
+    }
+
+    /// Where to open an artist from a genre page: their Spotify id and/or SoundCloud profile.
+    pub async fn open(&self, st: &AppState, mbid: &str, name: &str) -> Result<Value, String> {
+        let l = self.links(st, mbid).await?;
+        let known = self.cache.lock().unwrap().sc.get(mbid).and_then(|(h, _)| h.as_ref().map(|h| h.urn.clone()));
+        let sc = match known {
+            Some(urn) => Some(urn),
+            None if l.spotify.is_none() => {
+                crate::soundcloud::find_user(st, l.soundcloud.as_deref(), name).await.ok().flatten().and_then(|p| p["id"].as_str().map(String::from))
+            }
+            None => None,
+        };
+        Ok(json!({ "spotify": l.spotify, "soundcloud": sc }))
+    }
+
+    /// One background lookup: an artist's SoundCloud profile and follower count.
+    async fn sc_lookup(&self, st: &AppState, mbid: &str, name: &str) -> Result<Option<ScHit>, String> {
+        let l = self.links(st, mbid).await?;
+        let hit = crate::soundcloud::find_user(st, l.soundcloud.as_deref(), name)
+            .await?
+            .and_then(|p| Some(ScHit { urn: p["id"].as_str().filter(|u| !u.is_empty())?.to_string(), followers: p["followers"].as_u64() }));
+        self.cache.lock().unwrap().sc.insert(mbid.to_string(), (hit.clone(), now_ms()));
+        self.save();
+        Ok(hit)
+    }
+}
+
+/// Works through the queue of artists waiting for a SoundCloud follower count, slowly.
+pub fn start_fill(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    if st.genres.filling.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = app.state::<AppState>();
+        loop {
+            let signed_in = crate::scweb::active(&st) || st.tokens.get("soundcloud").is_some();
+            if !signed_in {
+                st.genres.queue.lock().unwrap().clear();
+                break;
+            }
+            // SoundCloud asked Tempo to slow down: playback comes first, wait it out.
+            if crate::soundcloud::check_backoff().is_err() {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                continue;
+            }
+            let next = st.genres.queue.lock().unwrap().pop_front();
+            let Some((mbid, name)) = next else { break };
+            if st.genres.cache.lock().unwrap().sc.get(&mbid).is_some_and(|(_, at)| fresh(*at, SC_FOR)) {
+                continue;
+            }
+            match st.genres.sc_lookup(&st, &mbid, &name).await {
+                Ok(hit) => {
+                    let _ = app.emit("genres://sc", json!({ "mbid": mbid, "urn": hit.as_ref().map(|h| h.urn.clone()), "followers": hit.and_then(|h| h.followers) }));
+                }
+                Err(e) => log::warn!("SoundCloud followers for {name}: {e}"),
+            }
+            tokio::time::sleep(FILL_GAP).await;
+        }
+        st.genres.filling.store(false, Ordering::SeqCst);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mbids_and_tags_are_checked() {
+        assert!(is_mbid("f27ec8db-af05-4f36-916e-3d57f91ecf5e"));
+        assert!(!is_mbid("f27ec8db-af05-4f36-916e-3d57f91ecf5"));
+        assert!(!is_mbid("f27ec8dbXaf05-4f36-916e-3d57f91ecf5e"));
+        assert_eq!(clean_tag("  Deep   House "), Some("deep house".into()));
+        assert_eq!(clean_tag(""), None);
+        assert_eq!(quoted("a \"b\" \\"), "\"a \\\"b\\\" \\\\\"");
+    }
+
+    #[test]
+    fn links_tags_and_pages_are_read() {
+        let v = json!({
+            "relations": [
+                { "url": { "resource": "https://open.spotify.com/artist/2CIMQHirSU0MQqyYHq0eOx?si=x" } },
+                { "url": { "resource": "https://soundcloud.com/deadmau5/" } }
+            ],
+            "genres": [{ "name": "Electro House", "count": 7 }, { "name": "progressive house", "count": 12 }],
+            "tags": [{ "name": "progressive house", "count": 12 }, { "name": "canadian", "count": 3 }, { "name": "meh", "count": 0 }]
+        });
+        let l = links_of(&v);
+        assert_eq!(l.spotify.as_deref(), Some("2CIMQHirSU0MQqyYHq0eOx"));
+        assert_eq!(l.soundcloud.as_deref(), Some("https://soundcloud.com/deadmau5"));
+        let t = tags_of(&v);
+        assert_eq!(t.iter().map(|x| (x.name.as_str(), x.genre)).collect::<Vec<_>>(), vec![("progressive house", true), ("electro house", true), ("canadian", false)]);
+
+        let page = json!({ "artists": [
+            { "id": "f27ec8db-af05-4f36-916e-3d57f91ecf5e", "name": "deadmau5", "country": "CA", "tags": [{ "name": "Progressive House", "count": 9 }] },
+            { "id": "not-an-id", "name": "nope" }
+        ]});
+        let a = tag_artists_of(&page, "progressive house");
+        assert_eq!(a.len(), 1);
+        assert_eq!((a[0].votes, a[0].note.as_str()), (9, "CA"));
+    }
+}

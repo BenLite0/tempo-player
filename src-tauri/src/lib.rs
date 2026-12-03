@@ -2,6 +2,7 @@ mod audio;
 mod commands;
 mod group;
 mod history;
+mod genres;
 mod resume;
 mod stats;
 mod hls;
@@ -139,6 +140,7 @@ pub fn run() {
                 history::History::open(&data_dir),
                 stats::StatsStore::open(&data_dir),
                 resume::ResumeStore::open(&data_dir),
+                genres::Genres::open(&data_dir),
                 engine,
                 cache_dir,
             ));
@@ -234,6 +236,9 @@ pub fn run() {
             commands::stats_get,
             commands::stats_add,
             commands::stats_reset,
+            commands::genres_artist_tags,
+            commands::genres_tag_artists,
+            commands::genres_open,
             commands::resume_get,
             commands::resume_set,
             commands::like_status,

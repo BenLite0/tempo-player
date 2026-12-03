@@ -674,6 +674,21 @@ pub async fn set_liked(st: &AppState, urn: &str, liked: bool) -> Result<(), Stri
     Ok(())
 }
 
+// ---------------------------------------------------------------- finding artists
+
+/// The profile behind a soundcloud.com link, if it is a user's page.
+pub async fn resolve_user(st: &AppState, url: &str) -> Result<Option<Value>, String> {
+    match get(st, &format!("/resolve?url={}", urlencode(url))).await {
+        Ok(v) if v["kind"] == "user" => Ok(Some(crate::soundcloud::profile(&v))),
+        _ => Ok(None),
+    }
+}
+
+pub async fn search_users(st: &AppState, name: &str) -> Result<Vec<Value>, String> {
+    let v = get(st, &format!("/search/users?q={}&limit=10", urlencode(name))).await?;
+    Ok(v["collection"].as_array().cloned().unwrap_or_default())
+}
+
 // ---------------------------------------------------------------- following
 
 /// Whether you follow a SoundCloud user; None if that can't be told right now.

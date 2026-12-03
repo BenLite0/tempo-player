@@ -174,6 +174,7 @@ document.addEventListener('click', (e) => {
     if (a === 'mix-new') return newMix();
     if (a === 'mix-add-all') return addViewToMix(act);
     if (a === 'follow') return toggleFollow(act);
+    if (a === 'tag-sort') return setTagSort(act.dataset.sort);
     if (a === 'mix-rename') return renameMix();
     if (a === 'mix-delete') return deleteMix();
     if (a === 'history-clear') return clearHistory();
@@ -211,6 +212,7 @@ const VIEWS = {
   'sc-likes': () => ({ kicker: 'SoundCloud', title: 'Likes', icon: I.heart, tint: 'soundcloud', sub: 'Originals are used when the artist allows downloads', load: (c) => api.soundcloud.likes(c) }),
   'sc-mine': () => ({ kicker: 'SoundCloud', title: 'My uploads', icon: I.upload, tint: 'soundcloud', load: (c) => api.soundcloud.mine(c) }),
   'sc-pl': (v) => ({ kicker: 'SoundCloud playlist', title: v.name, art: v.artwork, tint: 'soundcloud', load: (c) => api.soundcloud.playlist(v.id, c) }),
+  tag: (v) => tagView(v.name),
   'sp-playlists': () => playlistsView('spotify'),
   'sc-playlists': () => playlistsView('soundcloud'),
   'sp-following': () => followingView('spotify'),
@@ -231,6 +233,7 @@ const VIEWS = {
         });
         return { tracks: data.popular, next: null };
       },
+      afterHeader: () => data && showTagChips('spotify', v.id, data.name),
       empty: `<div class="empty">${I.list}<h3>No popular songs found</h3><p>Spotify's search didn't return songs for this artist; their releases are below.</p></div>`,
       extra: () => {
         if (!data) return '';
@@ -282,6 +285,7 @@ const VIEWS = {
         }
         return api.soundcloud.artistTracks(v.id, cursor);
       },
+      afterHeader: () => data && showTagChips('soundcloud', v.id, data.profile.name, data.profile.link),
       extra: () => {
         if (!data) return '';
         return cardGrid('Albums', data.lists.filter((x) => x.type === 'album'), 'sc-pl') + cardGrid('Playlists', data.lists.filter((x) => x.type !== 'album'), 'sc-pl');
@@ -398,6 +402,7 @@ async function renderList(def) {
     state.tracks = page.tracks;
     state.next = page.next;
     if (def.refreshHeader) $('#view-header').innerHTML = header(def), syncFollowButton();
+    def.afterHeader?.();
     drawTracks(def.empty || `<div class="empty">${I.list}<h3>Nothing here</h3></div>`);
     if (def.extra) $('#view-extra').innerHTML = def.extra();
   } catch (e) {
@@ -1420,6 +1425,110 @@ function albumLink(t) {
   return esc(t.album);
 }
 
+// ---------------------------------------------------------------- genres
+// Genre tags on artist pages come from MusicBrainz, which knows which artist is which through
+// the Spotify and SoundCloud links people add there. A tag opens the artists with that tag,
+// most listened first (ListenBrainz); SoundCloud follower counts arrive in the background.
+const tagChipCache = new Map(); // `${source}|${id}` -> tags (or [] when MusicBrainz has none)
+
+async function showTagChips(source, id, name, link) {
+  const key = `${source}|${id}`;
+  const view = state.viewToken;
+  let tags = tagChipCache.get(key);
+  if (!tags) {
+    const r = await api.genres.artistTags(source, id, name, link).catch((e) => (console.warn('genres', e), null));
+    tags = r?.tags || [];
+    if (r) tagChipCache.set(key, tags);
+  }
+  if (view !== state.viewToken || !tags.length || $('#tag-chips')) return;
+  $('.vh-sub')?.insertAdjacentHTML(
+    'afterend',
+    `<div class="tag-chips" id="tag-chips">${tags
+      .map((t) => `<button class="chip-tag${t.genre ? ' genre' : ''}" data-genre="${esc(t.name)}" title="Artists tagged ${esc(t.name)}">${esc(t.name)}</button>`)
+      .join('')}</div>`
+  );
+}
+
+let tagSort = 'listeners';
+let tagPage = null; // { name, artists }
+const TAG_SORTS = [['listeners', 'Most listeners'], ['followers', 'SoundCloud followers'], ['match', 'Best match']];
+const tagOrder = {
+  listeners: (a, b) => (b.listeners ?? -1) - (a.listeners ?? -1) || b.votes - a.votes,
+  followers: (a, b) => (b.scFollowers ?? -1) - (a.scFollowers ?? -1) || (b.listeners ?? -1) - (a.listeners ?? -1),
+  match: (a, b) => b.votes - a.votes || (b.listeners ?? -1) - (a.listeners ?? -1)
+};
+const sortButtons = () =>
+  TAG_SORTS.map(([k, label]) => `<button class="btn${tagSort === k ? ' on' : ''}" data-action="tag-sort" data-sort="${k}">${label}</button>`).join('');
+
+function tagView(name) {
+  return {
+    kicker: 'Genre', title: name, icon: I.wave, tint: '', noPlay: true, noMixAll: true, filter: false,
+    sub: 'Artists with this tag on MusicBrainz',
+    actions: sortButtons(),
+    load: async () => {
+      tagPage = { name, artists: await api.genres.tagArtists(name) };
+      // ListenBrainz unreachable: order by how strongly people tagged them instead.
+      if (tagSort === 'listeners' && !tagPage.artists.some((a) => a.listeners != null)) tagSort = 'match';
+      $('#view-header .vh-actions')?.querySelectorAll('[data-action="tag-sort"]').forEach((b) => b.classList.toggle('on', b.dataset.sort === tagSort));
+      return { tracks: [], next: null };
+    },
+    empty: ' ',
+    extra: tagGrid
+  };
+}
+
+const TILE_TINTS = ['#5a3a26', '#3e3a52', '#2f4a46', '#4a3550', '#55392f', '#3b4a33', '#34404f', '#4f4428'];
+function tagGrid() {
+  if (!tagPage) return '';
+  const list = [...tagPage.artists].sort(tagOrder[tagSort]);
+  if (!list.length) return `<div class="empty">${I.wave}<h3>No artists with this tag yet</h3><p>MusicBrainz doesn't have artists tagged “${esc(tagPage.name)}”.</p></div>`;
+  const waiting = state.sc.connected ? list.filter((a) => a.scFollowers == null && a.scUrn == null).length : 0;
+  const tile = (a) => {
+    const initials = a.name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+    const tint = TILE_TINTS[[...a.mbid].reduce((h, c) => h + c.charCodeAt(0), 0) % TILE_TINTS.length];
+    const sub = [a.listeners != null ? `${compact.format(a.listeners)} listeners` : '', a.scFollowers != null ? `${compact.format(a.scFollowers)} on SoundCloud` : '']
+      .filter(Boolean).join(' · ') || a.note || '';
+    return `<button class="tile" data-tag-artist="${esc(a.mbid)}" data-name="${esc(a.name)}">
+      <div class="tile-art round initials" style="background:${tint}">${esc(initials)}</div>
+      <div class="tile-title">${esc(a.name)}</div><div class="tile-sub">${esc(sub)}</div></button>`;
+  };
+  return `<section class="cards"><h3>${list.length} artists</h3>
+      ${waiting ? `<p class="tag-note">Adding SoundCloud follower counts in the background, a few a minute: ${list.length - waiting} of ${list.length} so far.</p>` : ''}
+      <div class="card-grid">${list.map(tile).join('')}</div></section>
+    <p class="tag-credit">Genres and tags from <a data-href="https://musicbrainz.org/tag/${encodeURIComponent(tagPage.name)}">MusicBrainz</a> (CC BY-NC-SA 3.0). Listener counts from ListenBrainz; follower counts from SoundCloud.</p>`;
+}
+
+function setTagSort(k) {
+  tagSort = k;
+  document.querySelectorAll('[data-action="tag-sort"]').forEach((b) => b.classList.toggle('on', b.dataset.sort === k));
+  if (state.view.type === 'tag') $('#view-extra').innerHTML = tagGrid();
+}
+
+const openTagArtist = guard(async (mbid, name) => {
+  const where = await api.genres.open(mbid, name);
+  if (where.spotify && state.sp.connected) return go({ type: 'sp-artist', id: where.spotify, name });
+  if (where.soundcloud && state.sc.connected) return go({ type: 'sc-artist', id: where.soundcloud, name });
+  if (state.sp.connected) return findSpotifyArtist(name);
+  toast(`Couldn't find ${name} on your services`, { error: true });
+});
+
+// A follower count arrived: update the open genre page (at most once a second).
+let tagRedraw = 0;
+listen('genres://sc', ({ mbid, urn, followers } = {}) => {
+  const a = tagPage?.artists.find((x) => x.mbid === mbid);
+  if (a) Object.assign(a, { scFollowers: followers ?? null, scUrn: urn ?? '' });
+  if (state.view.type !== 'tag' || tagRedraw) return;
+  tagRedraw = setTimeout(() => {
+    tagRedraw = 0;
+    if (state.view.type === 'tag') $('#view-extra').innerHTML = tagGrid();
+  }, 1000);
+});
+
+$('#view-extra').addEventListener('click', (e) => {
+  const link = e.target.closest('[data-href]');
+  if (link) api.openUrl(link.dataset.href);
+});
+
 // ---------------------------------------------------------------- following artists
 // What we know about who you follow, so the button shows the right state right away.
 const followKnown = new Map(); // `${source}|${id}` -> true/false
@@ -1526,13 +1635,15 @@ function cardGrid(title, items, type, { round = false, view: toView = null } = {
 
 /** Handles clicks on artist/album links and tiles anywhere. Returns true if it opened something. */
 function openLink(e) {
-  const el = e.target.closest('[data-artist-sp],[data-artist-sc],[data-artist-local],[data-album-sp],[data-album-local],[data-open],[data-tab]');
+  const el = e.target.closest('[data-artist-sp],[data-artist-sc],[data-artist-local],[data-album-sp],[data-album-local],[data-open],[data-tab],[data-genre],[data-tag-artist]');
   if (!el) return false;
   e.preventDefault();
   e.stopPropagation();
   const d = el.dataset;
   if (d.tab) return go({ ...state.view, tab: d.tab }, { back: true }), true;
   if (d.open) return go(JSON.parse(d.open)), true;
+  if (d.genre) return go({ type: 'tag', name: d.genre }), true;
+  if (d.tagArtist) return openTagArtist(d.tagArtist, d.name), true;
   if (d.artistSc !== undefined) return go({ type: 'sc-artist', id: d.artistSc, name: d.name }), true;
   if (d.artistLocal !== undefined) return go({ type: 'local-artist', name: d.artistLocal }), true;
   if (d.albumLocal !== undefined) return go({ type: 'local-album', name: d.albumLocal, artist: d.artist }), true;

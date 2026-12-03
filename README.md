@@ -101,6 +101,16 @@ Close Tempo mid-song and it reopens with the same song, paused at the same spot,
 
 Your Spotify and SoundCloud playlists open from **Playlists** under each service in the sidebar, as a grid, so a long list of playlists no longer stretches the sidebar. Spotify's grid is split into your own playlists and ones saved from others (those play as a whole on Spotify, since Spotify doesn't share their song lists with apps).
 
+## Genres
+
+Artist pages show the artist's genres and tags as chips under their name, from [MusicBrainz](https://musicbrainz.org). Tempo finds the right artist there through the Spotify and SoundCloud links MusicBrainz keeps for artists, or an exact, unambiguous name. Click a tag to see artists with that tag:
+
+- **Most listeners** (default): ordered by ListenBrainz listener counts, fetched for the whole page in one request.
+- **SoundCloud followers**: filled in slowly in the background, one artist about every six seconds, pausing whenever SoundCloud asks Tempo to slow down so playback is never affected. Each artist is looked up once and remembered for a month.
+- **Best match**: how many MusicBrainz users gave the artist that tag.
+
+Click an artist to open their Spotify page (or SoundCloud page if that's what you use). Artists who only exist on SoundCloud often aren't in MusicBrainz, so their pages may show no tags. Everything is cached in `genres.json`; MusicBrainz and ListenBrainz each get at most one request a second. Genres and tags are from MusicBrainz under CC BY-NC-SA 3.0.
+
 ## Following artists
 
 Artist pages have a **Follow** button for both Spotify and SoundCloud, and the sidebar lists who you follow under **Following**, for each service. Click an artist there to open their page. Spotify logins from before this feature need one reconnect (Settings → Spotify) so Tempo is allowed to follow for you.

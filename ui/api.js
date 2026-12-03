@@ -105,6 +105,12 @@ export const api = {
     set: (source, id, liked) => invoke('like_set', { source, id, liked })
   },
 
+  genres: {
+    artistTags: (source, id, name, link) => invoke('genres_artist_tags', { source, id, name, link: link || null }),
+    tagArtists: (tag) => invoke('genres_tag_artists', { tag }),
+    open: (mbid, name) => invoke('genres_open', { mbid, name })
+  },
+
   follows: {
     status: (source, id) => invoke('follow_status', { source, id }),
     set: (source, id, follow) => invoke('follow_set', { source, id, follow }),

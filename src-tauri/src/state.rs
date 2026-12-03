@@ -21,6 +21,7 @@ pub struct AppState {
     pub history: History,
     pub stats: StatsStore,
     pub resume: ResumeStore,
+    pub genres: crate::genres::Genres,
     pub group: GroupState,
     pub engine: Engine,
     pub cache_dir: PathBuf,
@@ -41,6 +42,7 @@ impl AppState {
         history: History,
         stats: StatsStore,
         resume: ResumeStore,
+        genres: crate::genres::Genres,
         engine: Engine,
         cache_dir: PathBuf,
     ) -> Self {
@@ -55,6 +57,7 @@ impl AppState {
             history,
             stats,
             resume,
+            genres,
             group: GroupState::default(),
             engine,
             cache_dir,

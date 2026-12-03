@@ -427,7 +427,7 @@ body.guest #btn-shuffle, body.guest #btn-repeat, body.guest #btn-play { opacity:
 .view-extra { padding: 0 28px 40px; }
 .cards h3 { font-size: 17px; margin: 30px 0 14px; }
 .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 18px; }
-.tile { text-align: left; padding: 10px; border-radius: 12px; transition: background .15s; min-width: 0; }
+.tile { display: flex; flex-direction: column; justify-content: flex-start; text-align: left; padding: 10px; border-radius: 12px; transition: background .15s; min-width: 0; }
 .tile:hover { background: var(--panel); }
 .tile-art { aspect-ratio: 1; border-radius: 8px; background: var(--panel-2) center/cover; margin-bottom: 10px; display: grid; place-items: center; color: var(--faint); }
 .tile-art svg { width: 36px; height: 36px; fill: currentColor; }
@@ -443,3 +443,14 @@ body.guest #btn-shuffle, body.guest #btn-repeat, body.guest #btn-play { opacity:
 /* The window itself never scrolls (its panels do). Without this, focusing an element outside the
    visible area scrolled the whole app up and left a grey band under the player bar. */
 html, body { overflow: clip; }
+
+/* ---------- genre tags ---------- */
+.tag-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chip-tag { height: 26px; padding: 0 11px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 12px; font-weight: 600; }
+.chip-tag.genre { color: var(--text); }
+.chip-tag:hover { border-color: var(--accent); color: var(--text); }
+.tile-art.initials { font-size: 30px; font-weight: 800; color: rgba(255, 252, 242, .75); letter-spacing: -.5px; }
+.tag-note { color: var(--faint); font-size: 12px; margin: 4px 0 0; }
+.tag-credit { color: var(--faint); font-size: 12px; margin: 26px 0 0; }
+.tag-credit a { color: var(--muted); text-decoration: underline; cursor: pointer; }
+.btn.on { border-color: var(--muted); color: var(--text); }

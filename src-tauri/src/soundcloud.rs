@@ -521,6 +521,48 @@ pub async fn followings(st: &AppState) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
+/// Finds an artist's SoundCloud profile: from their profile link when known, otherwise the
+/// account whose name matches exactly (the most-followed one, so fan pages lose out).
+pub async fn find_user(st: &AppState, url: Option<&str>, name: &str) -> Result<Option<Value>, String> {
+    let url = url.filter(|u| u.starts_with("https://soundcloud.com/") && u.len() < 300);
+    let users: Vec<Value> = if crate::scweb::active(st) {
+        if let Some(u) = url {
+            if let Some(p) = crate::scweb::resolve_user(st, u).await? {
+                return Ok(Some(p));
+            }
+        }
+        crate::scweb::search_users(st, name).await?
+    } else {
+        if st.tokens.get("soundcloud").is_none() {
+            return Ok(None);
+        }
+        if let Some(u) = url {
+            if let Ok(v) = get(st, "/resolve", &[("url", u.to_string())]).await {
+                if v["kind"] == "user" {
+                    return Ok(Some(profile(&v)));
+                }
+            }
+        }
+        let v = get(st, "/users", &[("q", name.to_string()), ("limit", "10".into())]).await?;
+        v.as_array().or(v["collection"].as_array()).cloned().unwrap_or_default()
+    };
+    Ok(best_user(&users, name).map(profile))
+}
+
+/// Of search results, the account named exactly `name` with the most followers.
+pub(crate) fn best_user<'a>(users: &'a [Value], name: &str) -> Option<&'a Value> {
+    let want = name.trim().to_lowercase();
+    users
+        .iter()
+        .filter(|u| {
+            [u["username"].as_str(), u["full_name"].as_str()]
+                .into_iter()
+                .flatten()
+                .any(|n| n.trim().to_lowercase() == want)
+        })
+        .max_by_key(|u| u["followers_count"].as_u64().unwrap_or(0))
+}
+
 fn urn_of(t: &Value) -> String {
     t["urn"].as_str().map(String::from).unwrap_or_else(|| format!("soundcloud:tracks:{}", t["id"]))
 }
@@ -998,6 +1040,17 @@ mod tests {
         assert_eq!(isrc_of(Some("12AYE0601498")), "");
         assert_eq!(isrc_of(Some("GBAYE06014X8")), "");
         assert_eq!(isrc_of(None), "");
+    }
+
+    #[test]
+    fn picks_the_artist_over_fan_pages() {
+        let users = vec![
+            serde_json::json!({ "username": "deadmau5 fans", "followers_count": 900 }),
+            serde_json::json!({ "username": "deadmau5", "followers_count": 4_000_000, "id": 1 }),
+            serde_json::json!({ "username": "Deadmau5 ", "followers_count": 12, "id": 2 }),
+        ];
+        assert_eq!(best_user(&users, "deadmau5").unwrap()["id"], 1);
+        assert!(best_user(&users, "Fred again..").is_none());
     }
 
     #[test]

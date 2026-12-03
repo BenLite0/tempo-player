@@ -639,6 +639,20 @@ pub fn stats_reset(state: State<'_, AppState>) -> R<()> {
     state.stats.reset()
 }
 
+// ---------------- Genres (MusicBrainz tags, ListenBrainz listeners) ----------------
+#[tauri::command]
+pub async fn genres_artist_tags(state: State<'_, AppState>, source: String, id: String, name: String, link: Option<String>) -> R<Value> {
+    state.genres.artist_tags(&state, &source, &id, &name, link.as_deref()).await
+}
+#[tauri::command]
+pub async fn genres_tag_artists(app: AppHandle, state: State<'_, AppState>, tag: String) -> R<Vec<crate::genres::TagArtist>> {
+    state.genres.tag_artists(&app, &state, &tag).await
+}
+#[tauri::command]
+pub async fn genres_open(state: State<'_, AppState>, mbid: String, name: String) -> R<Value> {
+    state.genres.open(&state, &mbid, &name).await
+}
+
 // ---------------- Where you left off ----------------
 #[tauri::command]
 pub fn resume_get(state: State<'_, AppState>) -> crate::resume::Resume {
