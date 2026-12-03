@@ -113,6 +113,12 @@ Pictures (the artist's Spotify photo when MusicBrainz links them to Spotify, els
 
 Click an artist to open their Spotify page (or SoundCloud page if that's what you use). Artists who only exist on SoundCloud often aren't in MusicBrainz, so their pages may show no tags. Everything is cached in `genres.json`; MusicBrainz and ListenBrainz each get at most one request a second. Genres and tags are from MusicBrainz under CC BY-NC-SA 3.0.
 
+## Discord status
+
+With the Discord desktop app running on the same computer, Tempo shows what you're playing as your Discord status, the way Spotify does: the song and artist, album art, a progress bar, and an **Open on Spotify / SoundCloud** button. Pausing clears it. There's no Discord login: Tempo talks only to the Discord app on your computer, and starts showing your status when Discord starts, even if Tempo was opened first.
+
+**Settings → Discord** turns it off, chooses whether your status line shows the song's title or "Listening to Tempo", shows your total listening time when people hover the Tempo logo, leaves Spotify songs to Spotify's own status (turn this on if your Spotify account is connected to Discord, so they don't show twice), and can leave your own files out.
+
 ## Following artists
 
 Artist pages have a **Follow** button for both Spotify and SoundCloud, and the sidebar lists who you follow under **Following**, for each service. Click an artist there to open their page. Spotify logins from before this feature need one reconnect (Settings → Spotify) so Tempo is allowed to follow for you.

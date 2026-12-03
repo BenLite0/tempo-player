@@ -63,6 +63,11 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "soundcloudLoudnessTrim",
         "sameSongFallback",
         "preferSpotifyCopy",
+        "discordStatus",
+        "discordStatusLine",
+        "discordSkipSpotify",
+        "discordHideLocal",
+        "discordListeningTime",
     ];
     let before = state.settings();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
@@ -87,6 +92,9 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
     } else {
         0.0
     };
+    if !["song", "app"].contains(&next.discord_status_line.as_str()) {
+        next.discord_status_line = "song".into();
+    }
     let saved = state.update_settings(|s| *s = next)?;
     if saved.output_device != before.output_device || saved.bit_perfect != before.bit_perfect {
         state.engine.set_output(saved.output_device.clone(), saved.bit_perfect);
@@ -641,6 +649,12 @@ pub fn stats_add(state: State<'_, AppState>, source: String, secs: f64) -> R<()>
 #[tauri::command]
 pub fn stats_reset(state: State<'_, AppState>) -> R<()> {
     state.stats.reset()
+}
+
+// ---------------- Discord status ----------------
+#[tauri::command]
+pub fn discord_set(activity: Option<Value>) {
+    crate::discord::set(activity)
 }
 
 // ---------------- Genres (MusicBrainz tags, ListenBrainz listeners) ----------------

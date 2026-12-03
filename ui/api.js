@@ -106,6 +106,10 @@ export const api = {
     set: (source, id, liked) => invoke('like_set', { source, id, liked })
   },
 
+  discord: {
+    set: (activity) => invoke('discord_set', { activity })
+  },
+
   genres: {
     artistTags: (source, id, name, link) => invoke('genres_artist_tags', { source, id, name, link: link || null }),
     tagArtists: (tag) => invoke('genres_tag_artists', { tag }),

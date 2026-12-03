@@ -725,6 +725,19 @@ function renderSettings() {
     </div>
 
     <div class="card">
+      <h3><span class="dot" style="background:var(--discord)"></span>Discord</h3>
+      <p>Show what you're playing as your Discord status, the way Spotify does: album art, the song and a progress bar. Works with the Discord desktop app on this computer, with no Discord login.</p>
+      <label class="toggle"><input type="checkbox" id="dc-on" ${s.discordStatus !== false ? 'checked' : ''}/> Show what I'm listening to on Discord</label>
+      <div class="g-label" style="margin-top:14px">Status line</div>
+      <div class="seg" role="radiogroup" aria-label="Discord status line">${[['song', 'The song’s title'], ['app', '“Listening to Tempo”']]
+        .map(([v, l]) => `<label><input type="radio" name="dc-line" value="${v}" ${(s.discordStatusLine || 'song') === v ? 'checked' : ''}/><span>${l}</span></label>`).join('')}</div>
+      <label class="toggle" style="margin-top:14px"><input type="checkbox" id="dc-time" ${s.discordListeningTime !== false ? 'checked' : ''}/> Show my total listening time when people hover the Tempo logo</label>
+      <label class="toggle" style="margin-top:10px"><input type="checkbox" id="dc-skip-sp" ${s.discordSkipSpotify ? 'checked' : ''}/> Leave Spotify songs to Spotify's own status</label>
+      <p>Turn this on if your Spotify account is connected to Discord, so Spotify songs don't show up twice.</p>
+      <label class="toggle"><input type="checkbox" id="dc-hide-local" ${s.discordHideLocal ? 'checked' : ''}/> Don't show my own files</label>
+    </div>
+
+    <div class="card">
       <h3><span class="dot" style="background:var(--accent)"></span>Listen together</h3>
       <p>Start a session from the ${I.users} button in the player bar and send the link to friends. Everyone hears the same thing at the same moment on their own accounts. A <b>relay server</b> passes the sync messages between you; deploy the free one in this repo (see the README) and paste its address here. Without one, Tempo can host the session itself for people on your network.</p>
       <div class="field"><label>Your name in sessions</label><input type="text" id="g-set-name" value="${esc(s.groupName)}" placeholder="e.g. Ben" /></div>
@@ -848,9 +861,15 @@ $('#view-body').addEventListener('change', guard(async (e) => {
   if (id === 'sc-orig') await saveSettings({ preferSoundcloudOriginals: e.target.checked });
   if (id === 'bitperfect') await saveSettings({ bitPerfect: e.target.checked });
   if (id === 'same-fallback') await saveSettings({ sameSongFallback: e.target.checked });
+  const dc = { 'dc-on': 'discordStatus', 'dc-time': 'discordListeningTime', 'dc-skip-sp': 'discordSkipSpotify', 'dc-hide-local': 'discordHideLocal' }[id];
+  if (dc) {
+    await saveSettings({ [dc]: e.target.checked });
+    updateDiscord();
+  }
   if (id === 'spotify-copy') await saveSettings({ preferSpotifyCopy: e.target.checked });
   if (e.target.name === 'sp-playback') await setSpotifyPlayback(e.target.value);
   if (e.target.name === 'sc-mode') await setSoundcloudMode(e.target.value);
+  if (e.target.name === 'dc-line') return saveSettings({ discordStatusLine: e.target.value }).then(updateDiscord);
   if (e.target.name === 'sc-norm') {
     await saveSettings({ soundcloudLoudness: e.target.value });
     const off = e.target.value === 'off';
@@ -2824,6 +2843,57 @@ function reportSpotifyPlaying() {
   api.spotify.playingHere(on, dev).catch(() => {});
 }
 for (const ev of ['state', 'track']) player.addEventListener(ev, reportSpotifyPlaying);
+
+// ---------------------------------------------------------------- Discord status
+// What's playing, as your Discord status. Rust owns the connection to the Discord app and
+// spaces the updates out; here we only say what should show, when it changes.
+let listenedText = '';
+async function refreshListened() {
+  const s = await api.stats.get().catch(() => null);
+  if (!s) return;
+  const min = Math.floor((s.spotifySecs + s.soundcloudSecs + s.localSecs) / 60);
+  listenedText = min > 0 ? `${min.toLocaleString()} minute${min === 1 ? '' : 's'} listened on Tempo` : '';
+}
+
+function discordActivity() {
+  const s = state.settings;
+  const t = player.current;
+  if (s.discordStatus === false || !t || !player.playing) return null;
+  if ((t.source === 'spotify' && s.discordSkipSpotify) || (t.source === 'local' && s.discordHideLocal)) return null;
+  const where = { spotify: 'Spotify', soundcloud: 'SoundCloud' }[t.source] || 'their own files';
+  const art = /^https:\/\//.test(t.artwork || '') ? t.artwork : '';
+  const link = /^https:\/\//.test(t.link || '') && t.source !== 'local' ? t.link : '';
+  const listened = s.discordListeningTime !== false ? listenedText : '';
+  const start = Date.now() - Math.round(player.livePosition() * 1000);
+  return {
+    details: t.title,
+    state: t.artist ? `by ${t.artist}` : 'Tempo',
+    statusDisplay: s.discordStatusLine === 'app' ? 'app' : 'song',
+    start,
+    end: t.durationMs ? start + t.durationMs : undefined,
+    largeImage: art || 'tempo',
+    largeText: art ? t.album || `On ${where}` : listened || 'Tempo',
+    smallImage: art ? 'tempo' : undefined,
+    smallText: art ? [`Playing from ${where}`, listened].filter(Boolean).join(' · ') : undefined,
+    buttons: link ? [{ label: `Open on ${where}`, url: link }] : []
+  };
+}
+
+let discordSent = 'none', discordTimer = 0;
+function updateDiscord() {
+  clearTimeout(discordTimer);
+  discordTimer = setTimeout(() => {
+    const a = discordActivity();
+    // Same song, same state and about the same position: nothing to tell Discord.
+    const key = a ? JSON.stringify({ ...a, start: Math.round(a.start / 3000), end: undefined }) : 'none';
+    if (key === discordSent) return;
+    discordSent = key;
+    api.discord.set(a).catch(() => {});
+  }, 400);
+}
+for (const ev of ['state', 'seeked']) player.addEventListener(ev, updateDiscord);
+player.addEventListener('track', () => refreshListened().then(updateDiscord));
+refreshListened();
 
 // ---------------------------------------------------------------- where you left off
 // The queue, the song in it and how far in are saved as you listen, and put back (paused) when

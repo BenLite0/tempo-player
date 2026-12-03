@@ -49,6 +49,16 @@ pub struct Settings {
     pub same_song_fallback: bool,
     /// Play SoundCloud songs from Spotify when Spotify has the exact same recording (higher quality).
     pub prefer_spotify_copy: bool,
+    /// Show what's playing as your Discord status.
+    pub discord_status: bool,
+    /// The status line: "song" (the song's title) or "app" ("Listening to Tempo").
+    pub discord_status_line: String,
+    /// Leave Spotify songs to Spotify's own Discord status.
+    pub discord_skip_spotify: bool,
+    /// Don't show your own files.
+    pub discord_hide_local: bool,
+    /// Your total listening time, when hovering the Tempo logo.
+    pub discord_listening_time: bool,
 }
 
 impl Default for Settings {
@@ -80,6 +90,11 @@ impl Default for Settings {
             soundcloud_loudness_trim: 0.0,
             same_song_fallback: true,
             prefer_spotify_copy: false,
+            discord_status: true,
+            discord_status_line: "song".into(),
+            discord_skip_spotify: false,
+            discord_hide_local: false,
+            discord_listening_time: true,
         }
     }
 }

@@ -2,6 +2,7 @@ mod audio;
 mod commands;
 mod group;
 mod history;
+mod discord;
 mod genres;
 mod resume;
 mod stats;
@@ -243,6 +244,7 @@ pub fn run() {
             commands::stats_get,
             commands::stats_add,
             commands::stats_reset,
+            commands::discord_set,
             commands::genres_artist_tags,
             commands::genres_tag_artists,
             commands::genres_open,
