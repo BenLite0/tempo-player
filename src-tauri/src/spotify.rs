@@ -15,7 +15,7 @@ const API: &str = "https://api.spotify.com/v1";
 const ACCOUNTS: &str = "https://accounts.spotify.com";
 pub const CALLBACK: &str = "/spotify/callback";
 // `streaming` + `user-read-email` are what the Web Playback SDK needs ("Play Spotify inside Tempo").
-const SCOPES: &str = "user-library-read playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-read-currently-playing user-read-private user-read-email streaming user-library-modify";
+const SCOPES: &str = "user-library-read playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-read-currently-playing user-read-private user-read-email streaming user-library-modify user-follow-read user-follow-modify";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +69,8 @@ pub struct Status {
     pub can_stream: bool,
     /// The sign-in allows saving to Liked Songs (tokens from before Tempo asked for it don't).
     pub can_like: bool,
+    /// Granted following artists (older logins need a reconnect).
+    pub can_follow: bool,
 }
 
 fn client_id(st: &AppState) -> Result<String, String> {
@@ -437,10 +439,11 @@ pub async fn album(st: &AppState, id: &str, cursor: Option<Value>) -> Result<Val
 
 pub async fn status(st: &AppState) -> Status {
     let Some(tok) = st.tokens.get("spotify") else {
-        return Status { connected: false, name: None, error: None, can_stream: false, can_like: false };
+        return Status { connected: false, name: None, error: None, can_stream: false, can_like: false, can_follow: false };
     };
     let can_stream = has_scope(&tok, "streaming");
     let can_like = has_scope(&tok, "user-library-modify");
+    let can_follow = has_scope(&tok, "user-follow-modify");
     match api(st, reqwest::Method::GET, "/me", &[], None).await {
         Ok(me) => Status {
             connected: true,
@@ -448,8 +451,9 @@ pub async fn status(st: &AppState) -> Status {
             error: None,
             can_stream,
             can_like,
+            can_follow,
         },
-        Err(e) => Status { connected: false, name: None, error: Some(explain(&e)), can_stream: false, can_like: false },
+        Err(e) => Status { connected: false, name: None, error: Some(explain(&e)), can_stream: false, can_like: false, can_follow: false },
     }
 }
 
@@ -483,6 +487,64 @@ fn track_uri(id: &str) -> Result<String, String> {
         return Err("Not a Spotify track".into());
     }
     Ok(format!("spotify:track:{id}"))
+}
+
+fn artist_uri(id: &str) -> Result<String, String> {
+    let id = id.strip_prefix("spotify:artist:").unwrap_or(id);
+    if id.is_empty() || id.len() > 40 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("Not a Spotify artist".into());
+    }
+    Ok(format!("spotify:artist:{id}"))
+}
+
+/// Whether you follow an artist; None when this login can't tell (it predates the permission).
+pub async fn is_following(st: &AppState, id: &str) -> Result<Option<bool>, String> {
+    let uri = artist_uri(id)?;
+    if !st.tokens.get("spotify").is_some_and(|t| has_scope(&t, "user-follow-read")) {
+        return Ok(None);
+    }
+    let v = api(st, reqwest::Method::GET, "/me/library/contains", &[("uris", uri)], None).await?;
+    Ok(v[0].as_bool())
+}
+
+/// Follows (or unfollows) an artist. Since 2026 this goes through the same library endpoint as likes.
+pub async fn set_following(st: &AppState, id: &str, follow: bool) -> Result<(), String> {
+    let uri = artist_uri(id)?;
+    if !st.tokens.get("spotify").is_some_and(|t| has_scope(&t, "user-follow-modify")) {
+        return Err("Reconnect Spotify once (Settings → Spotify) so Tempo is allowed to follow artists for you.".into());
+    }
+    let method = if follow { reqwest::Method::PUT } else { reqwest::Method::DELETE };
+    api(st, method, "/me/library", &[("uris", uri)], None).await.map(|_| ())
+}
+
+/// The artists you follow on Spotify (up to 500), newest first as Spotify lists them.
+pub async fn followed_artists(st: &AppState) -> Result<Vec<Value>, String> {
+    if !st.tokens.get("spotify").is_some_and(|t| has_scope(&t, "user-follow-read")) {
+        return Err("Reconnect Spotify once (Settings → Spotify) so Tempo can see the artists you follow.".into());
+    }
+    let mut out = vec![];
+    let mut after: Option<String> = None;
+    for _ in 0..10 {
+        let mut q = vec![("type", "artist".to_string()), ("limit", "50".to_string())];
+        if let Some(a) = &after {
+            q.push(("after", a.clone()));
+        }
+        let v = api(st, reqwest::Method::GET, "/me/following", &q, None).await?;
+        let page = &v["artists"];
+        out.extend(page["items"].as_array().into_iter().flatten().filter_map(|a| {
+            Some(json!({
+                "id": a["id"].as_str()?,
+                "name": a["name"],
+                "artwork": a["images"][0]["url"].as_str().unwrap_or_default(),
+                "sub": a["genres"].as_array().map(|g| g.iter().filter_map(Value::as_str).take(2).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
+            }))
+        }));
+        after = page["cursors"]["after"].as_str().map(String::from);
+        if after.is_none() || page["next"].is_null() {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// Whether a track is in Liked Songs.

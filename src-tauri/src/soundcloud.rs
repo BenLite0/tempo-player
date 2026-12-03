@@ -454,6 +454,73 @@ pub async fn set_liked(st: &AppState, urn: &str, liked: bool) -> Result<(), Stri
     write(st, method, &format!("/likes/tracks/{urn}")).await
 }
 
+/// Whether you follow a SoundCloud user; None when that can't be told (not signed in).
+pub async fn is_following(st: &AppState, urn: &str) -> Result<Option<bool>, String> {
+    check_urn(urn)?;
+    if crate::scweb::active(st) {
+        return crate::scweb::is_following(st, urn).await;
+    }
+    if st.tokens.get("soundcloud").is_none() {
+        return Ok(None);
+    }
+    check_backoff()?;
+    // GET /me/followings/{urn}: 200 if you follow them, 404 if not.
+    let res = st
+        .http
+        .get(format!("{API}/me/followings/{urn}"))
+        .header("Authorization", format!("OAuth {}", access_token(st).await?))
+        .header("accept", "application/json; charset=utf-8")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    match res.status().as_u16() {
+        200..=299 => Ok(Some(true)),
+        404 => Ok(Some(false)),
+        429 => Err(hit_limit(res.headers())),
+        _ => Ok(None),
+    }
+}
+
+/// Follows (or unfollows) a SoundCloud user.
+pub async fn set_following(st: &AppState, urn: &str, follow: bool) -> Result<(), String> {
+    if !urn.starts_with("soundcloud:users:") {
+        return Err("Not a SoundCloud artist".into());
+    }
+    check_urn(urn)?;
+    if crate::scweb::active(st) {
+        return crate::scweb::set_following(st, urn, follow).await;
+    }
+    if st.tokens.get("soundcloud").is_none() {
+        return Err("Sign in to your SoundCloud account (Settings → SoundCloud) to follow artists.".into());
+    }
+    let method = if follow { reqwest::Method::PUT } else { reqwest::Method::DELETE };
+    write(st, method, &format!("/me/followings/{urn}")).await
+}
+
+/// The people you follow (up to 1,000).
+pub async fn followings(st: &AppState) -> Result<Vec<Value>, String> {
+    if crate::scweb::active(st) {
+        return crate::scweb::followings(st).await;
+    }
+    if st.tokens.get("soundcloud").is_none() {
+        return Err("Sign in to your SoundCloud account (Settings → SoundCloud) to see who you follow.".into());
+    }
+    let mut out = vec![];
+    let mut next: Option<String> = None;
+    for _ in 0..5 {
+        let v = match &next {
+            Some(url) => get(st, url, &[]).await?,
+            None => get(st, "/me/followings", &[("limit", "200".into()), ("linked_partitioning", "true".into())]).await?,
+        };
+        out.extend(v["collection"].as_array().into_iter().flatten().map(profile));
+        next = v["next_href"].as_str().map(String::from);
+        if next.is_none() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 fn urn_of(t: &Value) -> String {
     t["urn"].as_str().map(String::from).unwrap_or_else(|| format!("soundcloud:tracks:{}", t["id"]))
 }

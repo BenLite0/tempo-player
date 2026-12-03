@@ -34,6 +34,8 @@ static ME: Mutex<Option<u64>> = Mutex::new(None);
 static LAST_403_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
 /// Your liked track ids, fetched once and kept up to date as you like and unlike in Tempo.
 static LIKED: Mutex<Option<(Instant, std::collections::HashSet<u64>)>> = Mutex::new(None);
+/// The ids of the people you follow, like LIKED.
+static FOLLOWING: Mutex<Option<(Instant, std::collections::HashSet<u64>)>> = Mutex::new(None);
 const LIKED_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 const RECHECK_403: Duration = Duration::from_secs(10 * 60);
 static RENEW: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
@@ -64,6 +66,7 @@ fn save_token(st: &AppState, value: &str) {
     );
     *ME.lock().unwrap() = None;
     *LIKED.lock().unwrap() = None;
+    *FOLLOWING.lock().unwrap() = None;
 }
 
 // ---------------------------------------------------------------- client id
@@ -403,6 +406,7 @@ pub async fn logout(app: &AppHandle, st: &AppState) {
     st.tokens.set(TOKEN_KEY, None);
     *ME.lock().unwrap() = None;
     *LIKED.lock().unwrap() = None;
+    *FOLLOWING.lock().unwrap() = None;
     // Forget the sign-in window's SoundCloud session too, so the next sign-in starts fresh.
     // (Tempo's own pages keep nothing in browser storage that matters.)
     if let Some(w) = app.get_webview_window("main") {
@@ -668,6 +672,92 @@ pub async fn set_liked(st: &AppState, urn: &str, liked: bool) -> Result<(), Stri
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- following
+
+/// Whether you follow a SoundCloud user; None if that can't be told right now.
+pub async fn is_following(st: &AppState, urn: &str) -> Result<Option<bool>, String> {
+    if token(st).is_none() {
+        return Ok(None);
+    }
+    let id = numeric_id(urn)?;
+    {
+        let cache = FOLLOWING.lock().unwrap();
+        if let Some((at, ids)) = cache.as_ref() {
+            if at.elapsed() < LIKED_TTL {
+                return Ok(Some(ids.contains(&id)));
+            }
+        }
+    }
+    // Like likes: the website loads the ids of everyone you follow in one request.
+    let Ok(v) = get(st, "/me/followings/ids?limit=5000&linked_partitioning=1").await else { return Ok(None) };
+    let Some(list) = v["collection"].as_array() else { return Ok(None) };
+    let ids: std::collections::HashSet<u64> = list.iter().filter_map(Value::as_u64).collect();
+    let following = ids.contains(&id);
+    *FOLLOWING.lock().unwrap() = Some((Instant::now(), ids));
+    Ok(Some(following))
+}
+
+pub async fn set_following(st: &AppState, urn: &str, follow: bool) -> Result<(), String> {
+    let Some(tok) = token(st) else {
+        return Err("Sign in to SoundCloud (Settings → SoundCloud) to follow artists.".into());
+    };
+    let id = numeric_id(urn)?;
+    let path = format!("/me/followings/{id}");
+    let url = with_client_id(&path, &client_id(st).await?)?;
+    let done = |code: u16| (200..300).contains(&code) || (code == 404 && !follow);
+    // The website follows with POST; PUT is tried too in case that changes.
+    let methods = if follow { vec![reqwest::Method::POST, reqwest::Method::PUT] } else { vec![reqwest::Method::DELETE] };
+    let mut result = Err("SoundCloud didn't accept the follow.".to_string());
+    for method in methods {
+        result = match fetch(st, &method, &url, Some(&tok)).await {
+            Ok(_) => Ok(()),
+            Err(Fail::Status(404)) if !follow => Ok(()),
+            Err(Fail::Status(405)) => continue,
+            // Bot protection: send it from a hidden soundcloud.com page, as for likes.
+            Err(Fail::Status(403)) => {
+                let app = APP.get().ok_or("not ready")?;
+                let code = browser_write(app, &method, &url, &tok).await?;
+                if done(code) {
+                    Ok(())
+                } else {
+                    Err(format!("SoundCloud didn't accept the {} (error {code}).", if follow { "follow" } else { "unfollow" }))
+                }
+            }
+            Err(_) => match send(st, method.clone(), &path).await {
+                Ok(_) => Ok(()),
+                Err(e) if !follow && e.starts_with("Not found") => Ok(()),
+                Err(e) => Err(e),
+            },
+        };
+        break;
+    }
+    result?;
+    if let Some((_, ids)) = FOLLOWING.lock().unwrap().as_mut() {
+        if follow {
+            ids.insert(id);
+        } else {
+            ids.remove(&id);
+        }
+    }
+    Ok(())
+}
+
+/// The people you follow (up to 1,000), most recently followed first.
+pub async fn followings(st: &AppState) -> Result<Vec<Value>, String> {
+    let me = me_id(st).await?;
+    let mut url = format!("/users/{me}/followings?limit=200&linked_partitioning=1");
+    let mut out = vec![];
+    for _ in 0..5 {
+        let v = get(st, &url).await?;
+        out.extend(v["collection"].as_array().into_iter().flatten().map(crate::soundcloud::profile));
+        match v["next_href"].as_str() {
+            Some(next) => url = next.to_string(),
+            None => break,
+        }
+    }
+    Ok(out)
 }
 
 /// Picks the best plain (non-DRM, full-length) stream and resolves it to a playable URL.

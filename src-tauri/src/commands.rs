@@ -669,6 +669,31 @@ pub async fn like_set(state: State<'_, AppState>, source: String, id: String, li
     }
 }
 
+#[tauri::command]
+pub async fn follow_status(state: State<'_, AppState>, source: String, id: String) -> R<Option<bool>> {
+    match source.as_str() {
+        "spotify" => spotify::is_following(&state, &id).await,
+        "soundcloud" => soundcloud::is_following(&state, &id).await,
+        _ => Ok(None),
+    }
+}
+#[tauri::command]
+pub async fn follow_set(state: State<'_, AppState>, source: String, id: String, follow: bool) -> R<()> {
+    match source.as_str() {
+        "spotify" => spotify::set_following(&state, &id, follow).await,
+        "soundcloud" => soundcloud::set_following(&state, &id, follow).await,
+        _ => Err("Only Spotify and SoundCloud artists can be followed".into()),
+    }
+}
+#[tauri::command]
+pub async fn followed_artists(state: State<'_, AppState>, source: String) -> R<Vec<Value>> {
+    match source.as_str() {
+        "spotify" => spotify::followed_artists(&state).await,
+        "soundcloud" => soundcloud::followings(&state).await,
+        _ => Ok(vec![]),
+    }
+}
+
 // ---------------- Group listening ----------------
 
 #[tauri::command]

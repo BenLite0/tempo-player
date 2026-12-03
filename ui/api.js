@@ -105,6 +105,12 @@ export const api = {
     set: (source, id, liked) => invoke('like_set', { source, id, liked })
   },
 
+  follows: {
+    status: (source, id) => invoke('follow_status', { source, id }),
+    set: (source, id, follow) => invoke('follow_set', { source, id, follow }),
+    list: (source) => invoke('followed_artists', { source })
+  },
+
   mixes: {
     list: () => invoke('mix_list'),
     get: (id) => invoke('mix_get', { id }),

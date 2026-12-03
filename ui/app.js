@@ -37,6 +37,7 @@ const I = {
   mix: '<svg viewBox="0 0 24 24"><path d="M9 4h11v11.5a3 3 0 1 1-1.5-2.6V8.5h-8V17a3 3 0 1 1-1.5-2.6V4Zm1.5 1.5V7h8V5.5h-8ZM7.5 15.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm10-.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z"/></svg>',
   minus: '<svg viewBox="0 0 24 24"><path d="M5 11.25h14v1.5H5z"/></svg>',
   edit: '<svg viewBox="0 0 24 24"><path d="m15.6 3.6 4.8 4.8L9 19.8H4.2V15L15.6 3.6Zm0 2.1L5.7 15.6v2.7h2.7l9.9-9.9-2.7-2.7Z"/></svg>',
+  follow: '<svg viewBox="0 0 24 24"><path d="M9 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Zm0 1.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM2.5 19c0-3.3 2.9-5.5 6.5-5.5 1.2 0 2.3.2 3.2.7l-.8 1.3c-.7-.3-1.5-.5-2.4-.5-2.9 0-5 1.7-5 4v1H2.5v-1ZM18 12h1.5v3h3v1.5h-3v3H18v-3h-3V15h3v-3Z"/></svg>',
   users: '<svg viewBox="0 0 24 24"><path d="M9 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Zm0 1.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM2.5 19c0-3.3 2.9-5.5 6.5-5.5s6.5 2.2 6.5 5.5V20H14v-1c0-2.3-2.1-4-5-4s-5 1.7-5 4v1H2.5v-1Z"/></svg>',
   chev: '<svg viewBox="0 0 24 24"><path d="m8.6 5.4 6.6 6.6-6.6 6.6-1.1-1.1 5.5-5.5-5.5-5.5z"/></svg>',
   copy: '<svg viewBox="0 0 24 24"><path d="M8 3h11v13h-2V5H8V3ZM5 7h10v14H5V7Zm1.5 1.5v11h7v-11h-7Z"/></svg>'
@@ -127,11 +128,13 @@ function renderNav() {
   ];
   const spItems = sp.connected
     ? [navItem({ view: { type: 'sp-liked' }, icon: I.heart, label: 'Liked Songs' }),
+       navItem({ view: { type: 'sp-following' }, icon: I.users, label: 'Artists you follow' }),
        ...sp.playlists.map((p) => navItem({ view: { type: 'sp-pl', id: p.id, name: p.name, artwork: p.artwork, uri: p.uri, readable: p.readable !== false, count: p.count, owner: p.owner }, label: p.name, count: p.count, sub: true }))]
     : [`<button class="nav-item connect" data-action="sp-connect">Connect Spotify</button>`];
   const scItems = sc.connected
     ? [navItem({ view: { type: 'sc-likes' }, icon: I.heart, label: 'Likes' }),
        navItem({ view: { type: 'sc-mine' }, icon: I.upload, label: 'My uploads' }),
+       navItem({ view: { type: 'sc-following' }, icon: I.users, label: 'Following' }),
        ...sc.playlists.map((p) => navItem({ view: { type: 'sc-pl', id: p.id, name: p.name, artwork: p.artwork }, label: p.name, count: p.count, sub: true }))]
     : [`<button class="nav-item connect" data-action="sc-connect">${sc.invite ? 'Sign in to see your likes' : 'Connect SoundCloud'}</button>`];
   const who = (x) => (x.connected ? `<span class="who">${esc(x.name || '')}</span>` : '');
@@ -172,6 +175,7 @@ document.addEventListener('click', (e) => {
     }
     if (a === 'mix-new') return newMix();
     if (a === 'mix-add-all') return addViewToMix(act);
+    if (a === 'follow') return toggleFollow(act);
     if (a === 'mix-rename') return renameMix();
     if (a === 'mix-delete') return deleteMix();
     if (a === 'history-clear') return clearHistory();
@@ -209,12 +213,15 @@ const VIEWS = {
   'sc-likes': () => ({ kicker: 'SoundCloud', title: 'Likes', icon: I.heart, tint: 'soundcloud', sub: 'Originals are used when the artist allows downloads', load: (c) => api.soundcloud.likes(c) }),
   'sc-mine': () => ({ kicker: 'SoundCloud', title: 'My uploads', icon: I.upload, tint: 'soundcloud', load: (c) => api.soundcloud.mine(c) }),
   'sc-pl': (v) => ({ kicker: 'SoundCloud playlist', title: v.name, art: v.artwork, tint: 'soundcloud', load: (c) => api.soundcloud.playlist(v.id, c) }),
+  'sp-following': () => followingView('spotify'),
+  'sc-following': () => followingView('soundcloud'),
   'sp-artist': (v) => {
     let data = null;
     const def = {
       // Albums and playlists sit below the songs, so the list grows only when asked (no endless scroll).
       manualMore: true,
       kicker: 'Spotify artist', title: v.name || 'Artist', tint: 'spotify', round: true, refreshHeader: true, filter: false,
+      actions: followButton('spotify', v.id),
       sub: 'Popular songs',
       load: async () => {
         data = await api.spotify.artist(v.id);
@@ -258,6 +265,7 @@ const VIEWS = {
       // Albums and playlists sit below the songs, so the list grows only when asked (no endless scroll).
       manualMore: true,
       kicker: 'SoundCloud artist', title: v.name || 'Artist', tint: 'soundcloud', round: true, refreshHeader: true,
+      actions: followButton('soundcloud', v.id),
       load: async (cursor) => {
         if (!cursor) {
           data = await api.soundcloud.artist(v.id);
@@ -268,7 +276,7 @@ const VIEWS = {
           Object.assign(def, {
             title: p.name, art: p.artwork,
             sub: [p.fullName && p.fullName !== p.name ? p.fullName : '', p.city, p.followers != null ? `${Number(p.followers).toLocaleString()} followers` : ''].filter(Boolean).join(' · '),
-            actions: tabs + (def.actions || '')
+            actions: tabs + followButton('soundcloud', p.id || v.id) + (def.actions || '').replace(/<button[^>]*id="follow-btn"[\s\S]*?<\/button>/, '')
           });
           if (popular) return { tracks: data.popular, next: null };
         }
@@ -352,15 +360,15 @@ function go(view, { back = false, fresh = false } = {}) {
   renderList(VIEWS[view.type](view));
 }
 
-function header({ kicker, title, sub, subHtml, icon, art, actions = '', filter = true, playLabel = 'Play', round = false }) {
+function header({ kicker, title, sub, subHtml, icon, art, actions = '', filter = true, playLabel = 'Play', round = false, noPlay = false }) {
   return `<div class="vh-art${round ? ' round' : ''}" style="background-image:${cssUrl(art)}">${art ? '' : icon || ''}</div>
     <div class="vh-text">
       <div class="vh-kicker">${esc(kicker)}</div>
       <div class="vh-title">${esc(title)}</div>
       <div class="vh-sub">${subHtml ?? esc(sub || '')}</div>
       <div class="vh-actions">
-        <button class="btn primary" data-list="play">${I.play}${esc(playLabel)}</button>
-        <button class="btn" data-list="shuffle">${I.shuffle}Shuffle</button>
+        ${noPlay ? '' : `<button class="btn primary" data-list="play">${I.play}${esc(playLabel)}</button>
+        <button class="btn" data-list="shuffle">${I.shuffle}Shuffle</button>`}
         ${actions}
         ${filter ? `<input class="filter" id="filter" placeholder="Filter" value="${esc(state.filter)}" />` : ''}
       </div>
@@ -372,6 +380,7 @@ async function renderList(def) {
   if (!def.isMix && !def.noMixAll) def.actions = (def.actions || '') + `<button class="btn" data-action="mix-add-all">${I.mixAdd}Add all to mix</button>`;
   $('#content').className = 'content' + (def.tint ? ` tint-${def.tint}` : '');
   $('#view-header').innerHTML = header(def);
+  syncFollowButton();
   state.loader = def.load || null;
   state.next = null;
   state.manualMore = !!def.manualMore;
@@ -388,7 +397,7 @@ async function renderList(def) {
     if (token !== state.viewToken) return;
     state.tracks = page.tracks;
     state.next = page.next;
-    if (def.refreshHeader) $('#view-header').innerHTML = header(def);
+    if (def.refreshHeader) $('#view-header').innerHTML = header(def), syncFollowButton();
     drawTracks(def.empty || `<div class="empty">${I.list}<h3>Nothing here</h3></div>`);
     if (def.extra) $('#view-extra').innerHTML = def.extra();
   } catch (e) {
@@ -1406,15 +1415,81 @@ function albumLink(t) {
   return esc(t.album);
 }
 
-function cardGrid(title, items, type) {
+// ---------------------------------------------------------------- following artists
+// What we know about who you follow, so the button shows the right state right away.
+const followKnown = new Map(); // `${source}|${id}` -> true/false
+
+function followButton(source, id) {
+  const ok = source === 'spotify' ? state.sp.connected : state.sc.connected;
+  if (!ok || !id) return '';
+  const on = followKnown.get(`${source}|${id}`) === true;
+  return `<button class="btn${on ? ' following' : ''}" id="follow-btn" data-action="follow" data-src="${source}" data-id="${esc(id)}">${I.follow}<span>${on ? 'Following' : 'Follow'}</span></button>`;
+}
+
+function paintFollow(btn, on) {
+  btn.classList.toggle('following', on);
+  btn.querySelector('span').textContent = on ? 'Following' : 'Follow';
+  btn.title = on ? 'Click to unfollow' : '';
+}
+
+async function syncFollowButton() {
+  const btn = $('#follow-btn');
+  if (!btn) return;
+  const { src, id } = btn.dataset;
+  const on = await api.follows.status(src, id).catch(() => null);
+  if (on == null || !btn.isConnected) return;
+  followKnown.set(`${src}|${id}`, on);
+  paintFollow(btn, on);
+}
+
+async function toggleFollow(btn) {
+  const { src, id } = btn.dataset;
+  const want = !btn.classList.contains('following');
+  btn.disabled = true;
+  try {
+    await api.follows.set(src, id, want);
+    followKnown.set(`${src}|${id}`, want);
+    paintFollow(btn, want);
+    const name = $('.vh-title')?.textContent || 'this artist';
+    toast(want ? `Following ${name} on ${srcName[src]}` : `Unfollowed ${name}`, { ms: 2000 });
+  } catch (e) {
+    toast(e.message, { error: true, ms: 6000 });
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/** The artists you follow on a service, as a grid of artist tiles. */
+function followingView(source) {
+  let artists = [];
+  const sp = source === 'spotify';
+  return {
+    kicker: sp ? 'Spotify' : 'SoundCloud', title: sp ? 'Artists you follow' : 'Following', icon: I.users,
+    tint: source, noPlay: true, noMixAll: true, filter: false,
+    sub: sp ? 'Artists you follow on Spotify' : 'People you follow on SoundCloud',
+    load: async () => {
+      artists = await api.follows.list(source);
+      for (const a of artists) followKnown.set(`${source}|${a.id}`, true);
+      if (!sp) for (const a of artists) a.sub = a.followers != null ? `${Number(a.followers).toLocaleString()} followers` : '';
+      return { tracks: [], next: null };
+    },
+    empty: ' ',
+    extra: () =>
+      artists.length
+        ? cardGrid(`${artists.length} ${sp ? 'artists' : 'people'}`, artists, sp ? 'sp-artist' : 'sc-artist', { round: true })
+        : `<div class="empty">${I.users}<h3>You don't follow anyone here yet</h3><p>Open an artist and press <b>Follow</b>.</p></div>`
+  };
+}
+
+function cardGrid(title, items, type, { round = false } = {}) {
   if (!items?.length) return '';
   return `<section class="cards"><h3>${esc(title)}</h3><div class="card-grid">${items
     .map((a) => {
       const view = { type, id: a.id, name: a.name, artwork: a.artwork, kind: a.type, artist: a.artist };
       return `<button class="tile" data-open='${esc(JSON.stringify(view))}'>
-        <div class="tile-art" style="background-image:${cssUrl(a.artwork)}">${a.artwork ? '' : I.disc}</div>
+        <div class="tile-art${round ? ' round' : ''}" style="background-image:${cssUrl(a.artwork)}">${a.artwork ? '' : round ? I.users : I.disc}</div>
         <div class="tile-title">${esc(a.name)}</div>
-        <div class="tile-sub">${esc([a.year, a.count ? `${a.count} songs` : ''].filter(Boolean).join(' · '))}</div></button>`;
+        <div class="tile-sub">${esc(a.sub ?? [a.year, a.count ? `${a.count} songs` : ''].filter(Boolean).join(' · '))}</div></button>`;
     })
     .join('')}</div></section>`;
 }
