@@ -5,6 +5,7 @@ mod history;
 mod discord;
 mod genres;
 mod radar;
+mod updater;
 mod resume;
 mod stats;
 mod hls;
@@ -86,6 +87,7 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_uri_scheme_protocol("cover", cover_protocol)
         .setup(|app| {
             let paths = app.path();
@@ -255,6 +257,8 @@ pub fn run() {
             commands::genres_tag_songs,
             commands::genres_all,
             commands::genres_mine,
+            commands::update_check,
+            commands::update_install,
             commands::radar_get,
             commands::radar_seen,
             commands::radar_refresh,

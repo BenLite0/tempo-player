@@ -771,6 +771,13 @@ function renderSettings() {
       <p>Spotify streams in higher quality than SoundCloud's 160 kbps (lossless in the Spotify app). Only for SoundCloud uploads whose ISRC code matches a Spotify song, which is usually official label releases. Remixes, edits and the artist's own lossless files stay on SoundCloud.</p>
     </div>
 
+    <div class="card" id="update-card">
+      <h3>Updates</h3>
+      <p>You have Tempo ${esc(s.appVersion || '')}. New versions download and install from inside Tempo; your settings, queue and logins stay as they are.</p>
+      <label class="toggle"><input type="checkbox" id="auto-update" ${s.autoUpdateCheck !== false ? 'checked' : ''}/> Check for updates automatically</label>
+      <div class="status-line"><button class="btn" data-set="update-check">Check for updates</button><span id="update-status" class="g-note">${esc(updateStatusText())}</span></div>
+    </div>
+
     <div class="card">
       <h3>Library</h3>
       <p>Imported and dropped files are copied here, untouched. Watched folders are read in place.</p>
@@ -884,6 +891,10 @@ $('#view-body').addEventListener('change', guard(async (e) => {
     updateDiscord();
   }
   if (id === 'spotify-copy') await saveSettings({ preferSpotifyCopy: e.target.checked });
+  if (id === 'auto-update') {
+    await saveSettings({ autoUpdateCheck: e.target.checked });
+    scheduleUpdateChecks();
+  }
   if (e.target.name === 'sp-playback') await setSpotifyPlayback(e.target.value);
   if (e.target.name === 'sc-mode') await setSoundcloudMode(e.target.value);
   if (e.target.name === 'dc-line') return saveSettings({ discordStatusLine: e.target.value }).then(updateDiscord);
@@ -3396,6 +3407,123 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+
+// ---------------------------------------------------------------- updates
+// Tempo looks for a new version a little after launch and every 6 hours (unless turned off in
+// Settings). A new one shows a small card: what's new, and Update and restart.
+let update = null; // the last check: { available, version, notes, canInstall, page, ... }
+let updateError = '';
+let updateTimer = 0;
+const SKIP_KEY = 'tempo.skipUpdate';
+
+function updateStatusText() {
+  if (updateError) return updateError;
+  if (!update) return '';
+  return update.available ? `Tempo ${update.version} is available.` : 'You have the latest version.';
+}
+
+async function checkForUpdate({ quiet = true } = {}) {
+  try {
+    update = await api.update.check();
+    updateError = '';
+  } catch (e) {
+    updateError = quiet ? '' : e.message;
+    if (!quiet) toast(e.message, { error: true });
+    return;
+  } finally {
+    if ($('#update-status')) $('#update-status').textContent = updateStatusText();
+  }
+  if (!update.available) return;
+  // "Later" hides it until the next version, unless you check by hand.
+  if (quiet && localStorage.getItem(SKIP_KEY) === update.version) return;
+  showUpdateCard();
+}
+
+function scheduleUpdateChecks() {
+  clearInterval(updateTimer);
+  if (state.settings.autoUpdateCheck === false) return;
+  updateTimer = setInterval(() => checkForUpdate(), 6 * 3600e3);
+}
+
+/** Release notes are short markdown: bullets, **bold** and links. */
+function notesHtml(md) {
+  const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\[([^\]]+)\]\((https:[^)\s]+)\)/g, '<a data-href="$2">$1</a>');
+  const out = [];
+  let list = false;
+  for (const line of String(md || '').split('\n')) {
+    const item = line.match(/^\s*[-*]\s+(.*)/);
+    if (item) {
+      if (!list) out.push('<ul>'), (list = true);
+      out.push(`<li>${inline(item[1])}</li>`);
+      continue;
+    }
+    if (list) out.push('</ul>'), (list = false);
+    const h = line.match(/^#+\s+(.*)/);
+    if (h) out.push(`<h4>${inline(h[1])}</h4>`);
+    else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+  }
+  if (list) out.push('</ul>');
+  return out.join('');
+}
+
+function showUpdateCard() {
+  $('#update-card-pop')?.remove();
+  const u = update;
+  const el = document.createElement('div');
+  el.className = 'update-pop';
+  el.id = 'update-card-pop';
+  el.innerHTML = `<div class="up-head"><b>Tempo ${esc(u.version)} is available</b><span>You have ${esc(u.current)}</span></div>
+    ${u.notes ? `<details class="up-notes"><summary>What's new</summary><div>${notesHtml(u.notes)}</div></details>` : ''}
+    ${u.canInstall ? '' : '<p class="up-why">This portable copy doesn’t update itself: download the new zip and unzip it over this one. Your data folder stays.</p>'}
+    <div class="up-actions">
+      ${u.canInstall ? '<button class="btn primary" data-up="install">Update and restart</button>' : '<button class="btn primary" data-up="page">Download</button>'}
+      <button class="btn" data-up="later">Later</button>
+    </div>`;
+  document.body.appendChild(el);
+}
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-up]');
+  if (b) {
+    const what = b.dataset.up;
+    if (what === 'later') {
+      localStorage.setItem(SKIP_KEY, update?.version || '');
+      return $('#update-card-pop')?.remove();
+    }
+    if (what === 'page') return api.openUrl(update.page);
+    if (what === 'install') return installUpdate(b);
+  }
+  const link = e.target.closest('.update-pop [data-href]');
+  if (link) api.openUrl(link.dataset.href);
+  if (e.target.closest('[data-set="update-check"]')) {
+    $('#update-status').textContent = 'Checking…';
+    await checkForUpdate({ quiet: false });
+  }
+});
+
+async function installUpdate(btn) {
+  btn.disabled = true;
+  btn.textContent = 'Downloading…';
+  $('#update-card-pop [data-up="later"]')?.setAttribute('disabled', '');
+  const off = await listen('update://progress', ({ done, total }) => {
+    btn.textContent = total ? `Downloading ${Math.min(100, Math.round((done / total) * 100))}%` : `Downloading ${(done / 1e6).toFixed(1)} MB`;
+    if (total && done >= total) btn.textContent = 'Installing…';
+  });
+  try {
+    // Remember the queue and the spot in the song, so Tempo reopens where it was.
+    const snap = player.snapshot();
+    if (snap) await api.resume.set(snap).catch(() => {});
+    await api.update.install(); // Tempo restarts when this succeeds
+  } catch (e) {
+    toast(e.message, { error: true, ms: 8000 });
+    btn.disabled = false;
+    btn.textContent = 'Try again';
+    $('#update-card-pop [data-up="later"]')?.removeAttribute('disabled');
+  } finally {
+    off?.();
+  }
+}
+
 // ---------------------------------------------------------------- boot
 (async function boot() {
   await refreshSettings();
@@ -3416,4 +3544,6 @@ document.addEventListener('keydown', (e) => {
   });
   const link = await api.group.takeLink().catch(() => null);
   if (link) handleInvite(link);
+  if (state.settings.autoUpdateCheck !== false) setTimeout(() => checkForUpdate(), 8000);
+  scheduleUpdateChecks();
 })().catch((e) => toast(`Startup failed: ${e.message}`, { error: true, ms: 10000 }));

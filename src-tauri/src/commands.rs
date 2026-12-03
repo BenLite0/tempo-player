@@ -19,9 +19,10 @@ const SECRET_MASK: &str = "••••••••";
 // ---------------- settings ----------------
 
 #[tauri::command]
-pub fn settings_get(state: State<'_, AppState>) -> Value {
+pub fn settings_get(app: AppHandle, state: State<'_, AppState>) -> Value {
     let s = state.settings();
     let mut v = serde_json::to_value(&s).unwrap_or(Value::Null);
+    v["appVersion"] = json!(app.package_info().version.to_string());
     if !s.soundcloud_client_secret.is_empty() {
         v["soundcloudClientSecret"] = json!(SECRET_MASK);
     }
@@ -69,6 +70,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "discordHideLocal",
         "discordListeningTime",
         "radarFeatures",
+        "autoUpdateCheck",
     ];
     let before = state.settings();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
@@ -691,6 +693,16 @@ pub async fn genres_all(state: State<'_, AppState>) -> R<Vec<String>> {
 #[tauri::command]
 pub fn genres_mine(state: State<'_, AppState>) -> Value {
     state.genres.my_genres(&state.radar.followed())
+}
+
+// ---------------- Updates ----------------
+#[tauri::command]
+pub async fn update_check(app: AppHandle) -> R<Value> {
+    crate::updater::check(&app).await
+}
+#[tauri::command]
+pub async fn update_install(app: AppHandle) -> R<()> {
+    crate::updater::install(&app).await
 }
 
 // ---------------- Release Radar ----------------

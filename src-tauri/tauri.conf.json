@@ -69,6 +69,15 @@
           "tempo"
         ]
       }
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFGRTc4NDgwRkE5RDA1OTIKUldTU0JaMzZnSVRuSDFmS3NQNlFnNzk0cnE4WTZyMUN6aHRjN21UYjJEb2hGZ2llMm04WVEvNTMK",
+      "endpoints": [
+        "https://github.com/BenLite0/tempo-player/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   },
   "mainBinaryName": "TempoPlayer"

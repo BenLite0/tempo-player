@@ -478,3 +478,18 @@ html, body { overflow: clip; }
 .vh-actions .genre-search { min-width: 260px; }
 .vh-actions .tab-gap { width: 14px; }
 .row-group { grid-column: 1 / -1; padding: 18px 12px 6px; font-size: 12px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; color: var(--faint); }
+
+/* ---------------------------------------------------------------- update card */
+.update-pop { position: fixed; right: 18px; bottom: 104px; z-index: 125; width: 340px; background: var(--panel-2); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 12px; padding: 14px 16px; box-shadow: 0 14px 40px rgba(0, 0, 0, .5); animation: in .18s ease-out; font-size: 13px; }
+.update-pop .up-head { display: flex; flex-direction: column; gap: 2px; }
+.update-pop .up-head b { font-size: 14px; }
+.update-pop .up-head span { color: var(--faint); font-size: 12px; }
+.update-pop .up-notes { margin-top: 10px; }
+.update-pop .up-notes summary { cursor: pointer; color: var(--muted); font-weight: 600; }
+.update-pop .up-notes > div { max-height: 220px; overflow: auto; margin-top: 6px; color: var(--muted); line-height: 1.45; }
+.update-pop .up-notes ul { padding-left: 18px; margin: 4px 0; }
+.update-pop .up-notes li { margin: 4px 0; }
+.update-pop .up-notes h4 { margin: 8px 0 2px; font-size: 12.5px; color: var(--text); }
+.update-pop .up-notes a { text-decoration: underline; cursor: pointer; }
+.update-pop .up-why { color: var(--muted); margin: 10px 0 0; }
+.update-pop .up-actions { display: flex; gap: 8px; margin-top: 12px; }

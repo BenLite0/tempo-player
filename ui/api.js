@@ -120,6 +120,11 @@ export const api = {
     mine: () => invoke('genres_mine')
   },
 
+  update: {
+    check: () => invoke('update_check'),
+    install: () => invoke('update_install')
+  },
+
   radar: {
     get: (check = false) => invoke('radar_get', { check }),
     seen: () => invoke('radar_seen'),

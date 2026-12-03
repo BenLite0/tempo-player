@@ -61,6 +61,8 @@ pub struct Settings {
     pub discord_listening_time: bool,
     /// Release Radar also shows songs where the artists you follow are featured, and compilations.
     pub radar_features: bool,
+    /// Look for a new version of Tempo at launch and every few hours.
+    pub auto_update_check: bool,
 }
 
 impl Default for Settings {
@@ -98,6 +100,7 @@ impl Default for Settings {
             discord_hide_local: false,
             discord_listening_time: true,
             radar_features: false,
+            auto_update_check: true,
         }
     }
 }
