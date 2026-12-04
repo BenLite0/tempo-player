@@ -68,6 +68,17 @@ jobs:
           }
           Get-ChildItem -Recurse portable-check | Select-Object FullName, Length
 
+      # Signed like the installers, so portable copies can update themselves (src-tauri/src/updater.rs).
+      - name: Sign the portable zip
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then echo "No signing key; portable copies won't be offered this version."; exit 0; fi
+          for f in dist/*_portable.zip; do npx tauri signer sign "$f"; done
+          ls -la dist
+
       - name: Unit tests
         working-directory: src-tauri
         run: cargo test --release
@@ -81,6 +92,7 @@ jobs:
             src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/msi/*.sig
             dist/*_portable.zip
+            dist/*_portable.zip.sig
           if-no-files-found: error
           retention-days: 14
 

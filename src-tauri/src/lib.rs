@@ -99,6 +99,7 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             std::fs::create_dir_all(&cache_dir)?;
             spotify::load_backoff(&cache_dir);
+            updater::clean_after_portable_update();
             std::fs::create_dir_all(&config_dir)?;
             for dir in [&data_dir, &cache_dir, &config_dir] {
                 settings::restrict_dir(dir);

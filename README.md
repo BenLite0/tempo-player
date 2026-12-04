@@ -48,7 +48,7 @@ Everything else, including SoundCloud, mixes, local files, autoplay and Listen t
 
 Tempo checks for a new version a little after it starts and every few hours (turn this off in **Settings → Updates**, which also has a **Check for updates** button). When there is one, a card shows what's new with **Update and restart**: Tempo downloads the new version, installs it and reopens where you were. **Later** hides it until the next version.
 
-This works for the Windows installer and MSI, the macOS app (including Homebrew installs), and the Linux AppImage, .deb and .rpm (the .deb and .rpm ask for your password, as installing a package does). The portable Windows copy doesn't update itself; the card links to the new zip instead.
+This works for the Windows installer and MSI, the macOS app (including Homebrew installs), and the Linux AppImage, .deb and .rpm (the .deb and .rpm ask for your password, as installing a package does). The portable Windows copy updates itself too: it downloads the new portable zip, checks its signature, swaps in the new `TempoPlayer.exe` and restarts, leaving `TempoData` as it is. (Versions before 0.1.10 can't do this yet; update those by unzipping the new zip over the old folder.)
 
 Updates come from this repository's newest release (`latest.json`), and Tempo only installs files signed with the project's update key, so nobody else can push an update to your copy. Releases are signed in CI with the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets; the matching public key is in `src-tauri/tauri.conf.json`. Builds without those secrets (forks, pull requests) work but can't be offered as updates.
 

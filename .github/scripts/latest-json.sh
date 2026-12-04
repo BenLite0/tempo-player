@@ -21,6 +21,7 @@ while IFS= read -r -d '' sig; do
   case "$f" in
     *-setup.exe)    add windows-x86_64-nsis "$f"; add windows-x86_64 "$f" ;;
     *.msi)          add windows-x86_64-msi "$f" ;;
+    *_portable.zip) add windows-x86_64-portable "$f" ;;
     *.app.tar.gz)   for a in aarch64 x86_64; do add "darwin-$a-app" "$f"; add "darwin-$a" "$f"; done ;;
     *.AppImage)     add linux-x86_64-appimage "$f"; add linux-x86_64 "$f" ;;
     *.deb)          add linux-x86_64-deb "$f" ;;
