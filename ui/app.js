@@ -732,6 +732,9 @@ function renderSettings() {
           <span class="theme-sw">${sw.map((c) => `<i style="background:${c}"></i>`).join('')}</span>
           <span>${esc(name)}</span>
         </label>`).join('')}</div>
+      <div class="g-label" style="margin-top:16px">Size</div>
+      <div class="seg" role="radiogroup" aria-label="Size">${SCALES.map(([v, l]) => `<label><input type="radio" name="ui-scale" value="${v}" ${Math.abs((+s.uiScale || 1) - v) < 0.01 ? 'checked' : ''}/><span>${l}</span></label>`).join('')}</div>
+      <p>Text, buttons and artwork together. <b>Ctrl +</b> and <b>Ctrl −</b> change it too, <b>Ctrl 0</b> goes back to 100%.</p>
       <label class="toggle" style="margin-top:16px"><input type="checkbox" id="system-titlebar" ${s.systemTitleBar ? 'checked' : ''}/> Use the system's title bar</label>
       <p>Instead of Tempo's own, which takes the theme's colours. Takes effect the next time Tempo starts.</p>
     </div>
@@ -955,6 +958,7 @@ $('#view-body').addEventListener('change', guard(async (e) => {
   }
   if (e.target.name === 'sp-playback') await setSpotifyPlayback(e.target.value);
   if (e.target.name === 'sc-mode') await setSoundcloudMode(e.target.value);
+  if (e.target.name === 'ui-scale') return setScale(+e.target.value);
   if (e.target.name === 'theme') {
     applyTheme(e.target.value);
     document.querySelectorAll('.theme-pick').forEach((l) => l.classList.toggle('on', l.querySelector('input').checked));
@@ -3589,6 +3593,29 @@ async function installUpdate(btn) {
   }
 }
 
+// ---------------------------------------------------------------- size
+// Everything is drawn bigger or smaller with the webview's own zoom (like a browser's), so the
+// layout reflows instead of just being stretched.
+const SCALES = [[0.8, '80%'], [0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%'], [1.5, '150%']];
+const setScale = guard(async (v) => {
+  const scale = Math.min(1.5, Math.max(0.8, Math.round(v * 20) / 20));
+  state.settings.uiScale = scale;
+  document.documentElement.style.setProperty('--zoom', scale);
+  await api.window.zoom(scale);
+  await api.settings.set({ uiScale: scale });
+  document.querySelectorAll('input[name="ui-scale"]').forEach((r) => (r.checked = Math.abs(+r.value - scale) < 0.01));
+});
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const cur = +state.settings?.uiScale || 1;
+  const steps = SCALES.map(([v]) => v);
+  if (e.key === '=' || e.key === '+') setScale(steps.find((v) => v > cur + 0.001) ?? 1.5);
+  else if (e.key === '-' || e.key === '_') setScale([...steps].reverse().find((v) => v < cur - 0.001) ?? 0.8);
+  else if (e.key === '0') setScale(1);
+  else return;
+  e.preventDefault();
+});
+
 // ---------------------------------------------------------------- title bar
 // The window has no system frame (unless Settings → Appearance asks for the system's title bar),
 // so Tempo draws its own: a draggable strip with minimize, maximize and close on Windows and
@@ -3631,6 +3658,7 @@ $('#titlebar').addEventListener('click', (e) => {
 (async function boot() {
   await refreshSettings();
   applyTheme(state.settings.theme);
+  document.documentElement.style.setProperty('--zoom', +state.settings.uiScale || 1);
   setupTitleBar();
   document.body.classList.add(state.settings.platform === 'macos' ? 'darwin' : state.settings.platform);
   player.volume = state.settings.volume ?? 1;

@@ -116,6 +116,7 @@ pub fn run() {
             let settings_path = config_dir.join("settings.json");
             let settings = settings::Settings::load(&settings_path, default_library);
             let system_title_bar = settings.system_title_bar;
+            let ui_scale = commands::clamp_scale(settings.ui_scale);
             let _ = std::fs::create_dir_all(&settings.library_dir);
 
             let engine = audio::Engine::new(
@@ -170,7 +171,10 @@ pub fn run() {
                     window = window.decorations(false);
                 }
             }
-            window.build()?;
+            let window = window.build()?;
+            if (ui_scale - 1.0).abs() > f64::EPSILON {
+                let _ = commands::apply_zoom(&window, ui_scale);
+            }
 
             scweb::init(app.handle());
             radar::schedule(app.handle());
@@ -281,6 +285,7 @@ pub fn run() {
             commands::genres_all,
             commands::genres_mine,
             commands::window_theme,
+            commands::window_zoom,
             commands::update_check,
             commands::update_install,
             commands::radar_get,

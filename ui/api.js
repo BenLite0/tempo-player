@@ -122,7 +122,8 @@ export const api = {
   },
 
   window: {
-    theme: (dark, background, text) => invoke('window_theme', { dark, background, text })
+    theme: (dark, background, text) => invoke('window_theme', { dark, background, text }),
+    zoom: (scale) => invoke('window_zoom', { scale })
   },
 
   update: {

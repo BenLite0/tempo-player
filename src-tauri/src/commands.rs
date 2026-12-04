@@ -73,6 +73,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "autoUpdateCheck",
         "theme",
         "systemTitleBar",
+        "uiScale",
     ];
     let before = state.settings();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
@@ -100,6 +101,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
     if !["ember-dark", "ember-light", "blossom-light", "blossom-dark"].contains(&next.theme.as_str()) {
         next.theme = "ember-dark".into();
     }
+    next.ui_scale = clamp_scale(next.ui_scale);
     if !["song", "app"].contains(&next.discord_status_line.as_str()) {
         next.discord_status_line = "song".into();
     }
@@ -705,6 +707,35 @@ pub fn genres_mine(state: State<'_, AppState>) -> Value {
 }
 
 // ---------------- Window ----------------
+/// The app's size setting, within what still fits the window's minimum size.
+pub fn clamp_scale(s: f64) -> f64 {
+    if s.is_finite() {
+        (s.clamp(0.8, 1.5) * 20.0).round() / 20.0
+    } else {
+        1.0
+    }
+}
+
+/// Draws everything bigger or smaller (Settings → Appearance → Size), like a browser's zoom.
+#[tauri::command]
+pub fn window_zoom(window: tauri::WebviewWindow, scale: f64) -> R<()> {
+    apply_zoom(&window, clamp_scale(scale))
+}
+
+/// Zooms the page, and grows the window's minimum size with it (960×600 at 100%), so a larger
+/// size never squeezes the layout. The minimum never exceeds the screen.
+pub fn apply_zoom(window: &tauri::WebviewWindow, scale: f64) -> R<()> {
+    window.set_zoom(scale).map_err(|e| e.to_string())?;
+    let (mut w, mut h) = (960.0 * scale, 600.0 * scale);
+    if let Ok(Some(m)) = window.current_monitor() {
+        let size = m.size().to_logical::<f64>(m.scale_factor());
+        w = w.min(size.width * 0.95);
+        h = h.min(size.height * 0.9);
+    }
+    let _ = window.set_min_size(Some(tauri::LogicalSize::new(w, h)));
+    Ok(())
+}
+
 /// "#rrggbb" → (r, g, b).
 fn hex_rgb(s: &str) -> Option<(u8, u8, u8)> {
     let h = s.trim().strip_prefix('#').filter(|h| h.len() == 6)?;

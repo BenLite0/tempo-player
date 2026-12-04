@@ -67,6 +67,8 @@ pub struct Settings {
     pub theme: String,
     /// Use the system's title bar instead of Tempo's own (takes effect at the next launch).
     pub system_title_bar: bool,
+    /// How big everything is drawn: 1.0 = normal (0.8 to 1.5).
+    pub ui_scale: f64,
 }
 
 impl Default for Settings {
@@ -107,6 +109,7 @@ impl Default for Settings {
             auto_update_check: true,
             theme: "ember-dark".into(),
             system_title_bar: false,
+            ui_scale: 1.0,
         }
     }
 }

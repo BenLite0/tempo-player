@@ -581,7 +581,8 @@ html.tb-frameless .titlebar, html.tb-mac .titlebar { display: flex; }
 /* The logo sits near the top on Windows/Linux (with some room above it); below the traffic
    lights on macOS. */
 html.tb-frameless .sidebar { padding-top: 8px; }
-html.tb-mac .sidebar { padding-top: 40px; }
+html.tb-mac .sidebar { padding-top: calc(40px / var(--zoom, 1)); }
+html.tb-mac .titlebar { height: calc(32px / var(--zoom, 1)); }
 html.tb-frameless .side-panel, html.tb-mac .side-panel { padding-top: 32px; }
 /* The page keeps 32px free at its top for the bar (the ::before below). The Back button sticks
    just under the bar; a list's column header sticks flush with the window's top edge, over the
