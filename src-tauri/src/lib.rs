@@ -232,6 +232,7 @@ pub fn run() {
             commands::library_rescan,
             commands::library_choose_dir,
             commands::sp_status,
+            commands::sp_usage,
             commands::sp_login,
             commands::sp_logout,
             commands::sp_saved,

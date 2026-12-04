@@ -171,8 +171,10 @@ async fn api(
             None if method != reqwest::Method::GET => req.header("Content-Length", "0"),
             None => req,
         };
+        record_request();
         let res = req.send().await.map_err(|e| e.to_string())?;
         let status = res.status().as_u16();
+        log_request(method.as_str(), path, status);
         if status == 401 && attempt == 0 {
             expire(st);
             continue;
@@ -187,8 +189,11 @@ async fn api(
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(5u64)
                 .max(1);
+            // A used-up daily allowance (development apps' quota) rather than a burst.
+            let quota = res.text().await.unwrap_or_default().contains("QUOTA_EXCEEDED");
             set_backoff(std::time::Duration::from_secs(wait));
-            if attempt == 0 && wait <= 3 {
+            QUOTA_HIT.store(quota, std::sync::atomic::Ordering::Relaxed);
+            if attempt == 0 && wait <= 3 && !quota {
                 tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
                 continue;
             }
@@ -476,6 +481,16 @@ pub fn load_backoff(cache_dir: &std::path::Path) {
         }
     }
     let _ = BACKOFF_FILE.set(path);
+    let usage = cache_dir.join("spotify-usage.json");
+    if let Some(v) = std::fs::read_to_string(&usage).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+        let list = |k: &str| v[k].as_array().into_iter().flatten().filter_map(|x| x.as_u64()).collect::<std::collections::VecDeque<u64>>();
+        let mut u = USAGE.lock().unwrap();
+        u.all = list("all");
+        u.background = list("background");
+        u.prune(crate::settings::now_ms());
+    }
+    let _ = USAGE_FILE.set(usage);
+    let _ = LOG_FILE.set(cache_dir.join("spotify-requests.log"));
 }
 
 fn set_backoff(wait: std::time::Duration) {
@@ -487,15 +502,109 @@ fn set_backoff(wait: std::time::Duration) {
 }
 
 /// Background work (Release Radar, genre page pictures) asks Spotify at most once per this long,
-/// all of it together, so it never adds up to Spotify's limit for apps like Tempo. Anything you
-/// click doesn't wait.
+/// all of it together. Anything you click doesn't wait.
 const BACKGROUND_GAP: std::time::Duration = std::time::Duration::from_secs(12);
 static BACKGROUND_NEXT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
-/// Waits for background work's next turn to ask Spotify something (and out any rate limit).
+/// Spotify gives development apps like Tempo a daily allowance of requests (on top of its rate
+/// limit), shared by every developer app on your account, and doesn't say how big it is. Using it
+/// up locks Tempo out for about a day, however slowly the requests came. So background work gets
+/// at most this many requests in any 24 hours...
+pub const BACKGROUND_PER_DAY: usize = 100;
+/// ...and stops altogether once Tempo has made this many in 24 hours, leaving the rest for you.
+const ALL_PER_DAY: usize = 500;
+const DAY_MS: u64 = 86_400_000;
+
+/// When requests were made in the last 24 hours (ms), all of them and background work's.
+struct Usage {
+    all: std::collections::VecDeque<u64>,
+    background: std::collections::VecDeque<u64>,
+}
+impl Usage {
+    fn prune(&mut self, now: u64) {
+        for q in [&mut self.all, &mut self.background] {
+            while q.front().is_some_and(|t| t + DAY_MS <= now) {
+                q.pop_front();
+            }
+        }
+    }
+    /// How long until background work may ask again (None = now).
+    fn background_wait(&mut self, now: u64) -> Option<std::time::Duration> {
+        self.prune(now);
+        let free_at = |q: &std::collections::VecDeque<u64>, max: usize| (q.len() >= max).then(|| q[q.len() - max] + DAY_MS);
+        let at = free_at(&self.background, BACKGROUND_PER_DAY).max(free_at(&self.all, ALL_PER_DAY))?;
+        Some(std::time::Duration::from_millis(at.saturating_sub(now).max(1000)))
+    }
+}
+static USAGE: std::sync::Mutex<Usage> =
+    std::sync::Mutex::new(Usage { all: std::collections::VecDeque::new(), background: std::collections::VecDeque::new() });
+static USAGE_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static LOG_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static QUOTA_HIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn save_usage(u: &Usage) {
+    if let Some(path) = USAGE_FILE.get() {
+        let _ = std::fs::write(path, json!({ "all": u.all, "background": u.background }).to_string());
+    }
+}
+fn record_request() {
+    let now = crate::settings::now_ms();
+    let mut u = USAGE.lock().unwrap();
+    u.prune(now);
+    u.all.push_back(now);
+    save_usage(&u);
+}
+fn record_background() {
+    let now = crate::settings::now_ms();
+    let mut u = USAGE.lock().unwrap();
+    u.prune(now);
+    u.background.push_back(now);
+    save_usage(&u);
+}
+
+/// A line per request (time, method, path, status; never tokens), so a lockout can be traced.
+/// Kept to the most recent few thousand lines.
+fn log_request(method: &str, path: &str, status: u16) {
+    let Some(file) = LOG_FILE.get() else { return };
+    let path = path.split('?').next().unwrap_or(path);
+    let line = format!("{} {method} {path} {status}\n", crate::settings::now_ms() / 1000);
+    use std::io::Write;
+    if std::fs::metadata(file).is_ok_and(|m| m.len() > 400_000) {
+        if let Ok(text) = std::fs::read_to_string(file) {
+            let keep = text.len() / 2;
+            let cut = text[keep..].find('\n').map_or(keep, |i| keep + i + 1);
+            let _ = std::fs::write(file, &text[cut..]);
+        }
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+/// How many requests Tempo made to Spotify in the last 24 hours, for Settings.
+pub fn usage() -> Value {
+    let now = crate::settings::now_ms();
+    let mut u = USAGE.lock().unwrap();
+    let wait = u.background_wait(now);
+    json!({
+        "day": u.all.len(),
+        "background": u.background.len(),
+        "backgroundMax": BACKGROUND_PER_DAY,
+        "backgroundPausedMin": wait.map(|w| w.as_secs().div_ceil(60)),
+        "waitMin": backoff_left().map(|w| w.as_secs().div_ceil(60)),
+    })
+}
+
+/// How long background work has to wait for its share of the daily allowance (None = it may go).
+pub(crate) fn background_wait() -> Option<std::time::Duration> {
+    USAGE.lock().unwrap().background_wait(crate::settings::now_ms())
+}
+
+/// Waits for background work's next turn to ask Spotify something: out any rate limit, within the
+/// daily share, and spaced out.
 pub(crate) async fn background_turn() {
     loop {
-        if let Some(left) = backoff_left() {
+        if let Some(left) = backoff_left().or_else(background_wait) {
             tokio::time::sleep(left.min(std::time::Duration::from_secs(600))).await;
             continue;
         }
@@ -507,10 +616,21 @@ pub(crate) async fn background_turn() {
             at - now
         };
         tokio::time::sleep(wait).await;
-        if backoff_left().is_none() {
+        if backoff_left().is_none() && background_wait().is_none() {
+            record_background();
             return;
         }
     }
+}
+
+/// Like `background_turn`, for things that are better skipped than kept waiting (a picture):
+/// false when the daily share is used up or Spotify asked Tempo to wait.
+pub(crate) async fn try_background_turn() -> bool {
+    if backoff_left().is_some() || background_wait().is_some() {
+        return false;
+    }
+    background_turn().await;
+    true
 }
 
 fn backoff_left() -> Option<std::time::Duration> {
@@ -526,6 +646,12 @@ fn rate_limited(left: std::time::Duration) -> String {
         90..=5399 => format!("{} minutes", s.div_ceil(60)),
         _ => format!("{} hours", s.div_ceil(3600)),
     };
+    if QUOTA_HIT.load(std::sync::atomic::Ordering::Relaxed) {
+        return format!(
+            "Spotify: the daily allowance of requests for your Spotify developer account is used up (all your developer apps share it). \
+             Spotify asked Tempo to wait {when}; it'll work again after that."
+        );
+    }
     format!("Spotify: too many requests. Spotify asked Tempo to wait {when}; it'll work again after that.")
 }
 
@@ -603,7 +729,7 @@ pub(crate) async fn artist_releases(st: &AppState, id: &str, group: &str, offset
         st,
         reqwest::Method::GET,
         &format!("/artists/{}/albums", enc(id)),
-        &[("include_groups", group.into()), ("limit", "5".into()), ("offset", offset.to_string())],
+        &[("include_groups", group.into()), ("limit", "10".into()), ("offset", offset.to_string())],
         None,
     )
     .await

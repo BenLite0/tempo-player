@@ -266,6 +266,11 @@ pub async fn library_choose_dir(app: AppHandle) -> R<Option<String>> {
 pub async fn sp_status(state: State<'_, AppState>) -> R<spotify::Status> {
     Ok(spotify::status(&state).await)
 }
+/// How many requests Tempo made to Spotify in the last 24 hours (Settings).
+#[tauri::command]
+pub fn sp_usage() -> Value {
+    spotify::usage()
+}
 #[tauri::command]
 pub async fn sp_login(app: AppHandle, state: State<'_, AppState>) -> R<spotify::Status> {
     spotify::login(&app, &state).await

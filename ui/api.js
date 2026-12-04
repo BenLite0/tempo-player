@@ -42,6 +42,7 @@ export const api = {
   },
 
   spotify: {
+    usage: () => invoke('sp_usage'),
     status: () => invoke('sp_status'),
     login: () => invoke('sp_login'),
     logout: () => invoke('sp_logout'),

@@ -38,8 +38,8 @@ const UPCOMING_EVERY: u64 = 20 * HOUR;
 const GAP: Duration = Duration::from_secs(2);
 /// How many SoundCloud follows (most recent first) get looked up on MusicBrainz for Coming soon.
 const SC_UPCOMING_MAX: usize = 300;
-/// Pages of 5 per kind of release, per artist (a very busy artist: 20 singles in 8 weeks).
-const MAX_PAGES: u32 = 4;
+/// Pages of 10 per kind of release, per artist (a very busy artist: 20 singles in 8 weeks).
+const MAX_PAGES: u32 = 2;
 
 /// The followed artist a release was found through.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -570,15 +570,31 @@ async fn run(app: &AppHandle) {
                     let todo: Vec<&Followed> = followed.iter().filter(|f| radar.due(&format!("sp:{}", f.id), ARTIST_EVERY)).collect();
                     let total = todo.len();
                     for (i, who) in todo.into_iter().enumerate() {
-                        radar.set_progress(app, Some((i, total, "Checking the artists you follow on Spotify")));
+                        // Spotify's daily allowance comes first: past background work's share, the
+                        // round pauses and carries on later (each artist keeps its own time).
+                        let paused = crate::spotify::background_wait().is_some();
+                        radar.set_progress(
+                            app,
+                            Some((
+                                i,
+                                total,
+                                if paused {
+                                    "Paused to stay within Spotify's daily allowance; carries on later"
+                                } else {
+                                    "Checking the artists you follow on Spotify"
+                                },
+                            )),
+                        );
                         wait_for_services().await;
                         let key = format!("sp:{}", who.id);
                         let first = !radar.cache.lock().unwrap().checked.contains_key(&key);
                         match check_artist(&st, who, features).await {
                             Ok(found) => {
                                 for mut r in found {
+                                    // Song lists are filled in on later checks, not the first one (when
+                                    // up to 8 weeks of releases arrive at once), to spare requests.
                                     let known = radar.cache.lock().unwrap().releases.get(&r.id).is_some_and(|x| x.tracks_known);
-                                    if !known {
+                                    if !known && !first {
                                         fill_tracks(&st, &mut r).await;
                                     }
                                     radar.put(r, first);

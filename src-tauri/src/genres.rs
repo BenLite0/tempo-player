@@ -649,14 +649,20 @@ impl Genres {
         };
         if !have_pic {
             // Their SoundCloud avatar when there is one (no extra request); else their Spotify photo,
-            // asked for at background pace so genre pages never add up to Spotify's limit.
+            // within background work's daily share of Spotify requests. When that's used up the
+            // picture is skipped for now (and not remembered as missing), so it comes another day.
             let mut img = sc.as_ref().and_then(|h| h.image.clone());
-            let need = img.is_none();
-            if let (true, Some(id), true) = (need, l.spotify.as_deref(), sp_on) {
-                crate::spotify::background_turn().await;
-                img = crate::spotify::artist_image(st, id).await.ok().flatten();
+            let mut skipped = false;
+            if let (true, Some(id), true) = (img.is_none(), l.spotify.as_deref(), sp_on) {
+                if crate::spotify::try_background_turn().await {
+                    img = crate::spotify::artist_image(st, id).await.ok().flatten();
+                } else {
+                    skipped = true;
+                }
             }
-            self.cache.lock().unwrap().pics.insert(mbid.to_string(), (img, now_ms()));
+            if !skipped {
+                self.cache.lock().unwrap().pics.insert(mbid.to_string(), (img, now_ms()));
+            }
         }
         self.save();
         let image = self.cache.lock().unwrap().pics.get(mbid).and_then(|(i, _)| i.clone());

@@ -726,3 +726,5 @@ html[data-theme="liquid-glass"] .tb-btn.close:hover { background: #e81123; }
   html[data-theme="liquid-glass"] .glass-bg i { display: none; }
   html[data-theme="liquid-glass"] :is(.side-panel, .player, .card, .thead), html[data-theme="liquid-glass"] .sidebar::before { background: #1b1e2a; backdrop-filter: none; }
 }
+.sp-usage { margin-top: 10px; font-size: 12.5px; color: var(--faint); }
+.sp-usage:empty { display: none; }

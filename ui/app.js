@@ -801,6 +801,18 @@ function setGlassArt(url) {
   img.src = url;
 }
 
+/** Settings → Spotify: how much of Spotify's daily allowance Tempo has used. */
+async function fillSpotifyUsage() {
+  const u = await api.spotify.usage().catch(() => null);
+  const el = $('#sp-usage');
+  if (!u || !el) return;
+  const bg = `${u.background} of them in the background (at most ${u.backgroundMax} a day)`;
+  el.innerHTML = `Tempo asked Spotify ${u.day} ${u.day === 1 ? 'time' : 'times'} in the last 24 hours, ${bg}. ` +
+    (u.waitMin ? `<b>Spotify asked Tempo to wait about ${u.waitMin >= 90 ? `${Math.ceil(u.waitMin / 60)} hours` : `${u.waitMin} minutes`}.</b> ` : '') +
+    (u.backgroundPausedMin && !u.waitMin ? 'Background work (Release Radar, genre pictures) is paused for today to leave the rest for you. ' : '') +
+    'Spotify gives apps like Tempo a daily allowance it doesn’t publish, shared by all the developer apps on your Spotify account; using it up locks Tempo out for about a day.';
+}
+
 function renderSettings() {
   ++state.viewToken;
   const s = state.settings;
@@ -841,6 +853,7 @@ function renderSettings() {
       <label class="g-radio"><input type="radio" name="sp-playback" value="app" ${s.spotifyPlayback === 'tempo' && inAppSupported() ? '' : 'checked'}/> <span>Use the Spotify app<small>Lossless, up to 24-bit FLAC. Keep the Spotify app open with Settings → Audio quality → Lossless. Any Spotify Connect device works too.</small></span></label>
       <label class="g-radio${inAppSupported() ? '' : ' disabled'}"><input type="radio" name="sp-playback" value="tempo" ${s.spotifyPlayback === 'tempo' && inAppSupported() ? 'checked' : ''} ${inAppSupported() ? '' : 'disabled'}/> <span>Play inside Tempo<small>${inAppNote(plat)}</small></span></label>
       ${inAppStatusLine()}
+      <p class="sp-usage" id="sp-usage"></p>
     </div>
 
     <div class="card">
@@ -927,6 +940,7 @@ function renderSettings() {
   </div>`;
   fillStats();
   fillDiscordStatus();
+  fillSpotifyUsage();
 }
 
 /** What Discord last said to Tempo, so you can tell why your status isn't showing. */
@@ -2407,7 +2421,7 @@ function radarGrid() {
   const ck = radar.checking;
   const notes = (radar.notes || []).map((n) => `<p class="tag-note">${esc(n)}</p>`).join('');
   const progress = ck
-    ? `<p class="tag-note">${esc(ck.what)}${ck.total > 1 ? `: ${ck.done} of ${ck.total}` : ''}… This runs slowly in the background (one Spotify request every 12 seconds) so it never uses up Spotify's limit or gets in the way of playback.</p>`
+    ? `<p class="tag-note">${esc(ck.what)}${ck.total > 1 ? `: ${ck.done} of ${ck.total}` : ''}… This runs slowly in the background (at most one Spotify request every 12 seconds, and 100 a day) so it never uses up Spotify's daily allowance or gets in the way of playback.</p>`
     : '';
   const upcoming = radar.upcoming.filter((u) => kindShown(u.kind) || (radarKind === 'singles' && u.kind === 'single'));
   const releases = radar.releases.filter((r) => kindShown(r.kind) || (radarKind === 'all' && r.kind === 'feature'));
