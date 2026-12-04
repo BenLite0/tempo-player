@@ -40,6 +40,10 @@ None of the builds are code-signed yet, so each system warns the first time:
 
 Everything else, including SoundCloud, mixes, local files, autoplay and Listen together, works the same on all three, and people on different systems can listen together.
 
+## Colour themes
+
+**Settings → Appearance** switches between four themes: **Ember dark** (the original), **Ember light**, and **Blossom light** and **Blossom dark** (from the [d8e2dc · ffffff · ffcad4 · f4acb7 · 9d8189](https://coolors.co/palette/d8e2dc-ffffff-ffcad4-f4acb7-9d8189) palette). The change applies right away.
+
 ## Updates
 
 Tempo checks for a new version a little after it starts and every few hours (turn this off in **Settings → Updates**, which also has a **Check for updates** button). When there is one, a card shows what's new with **Update and restart**: Tempo downloads the new version, installs it and reopens where you were. **Later** hides it until the next version.

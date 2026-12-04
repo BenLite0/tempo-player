@@ -694,6 +694,21 @@ function drawSearch() {
 }
 
 // ---------------------------------------------------------------- settings
+// Colour themes (styles.css): id, name, and the swatch shown in Settings (background, panel,
+// text, accent).
+const THEMES = [
+  ['ember-dark', 'Ember dark', ['#252422', '#403d39', '#fffcf2', '#eb5e28']],
+  ['ember-light', 'Ember light', ['#fffcf2', '#e6dfd0', '#252422', '#eb5e28']],
+  ['blossom-light', 'Blossom light', ['#ffffff', '#d8e2dc', '#ffcad4', '#c9677a']],
+  ['blossom-dark', 'Blossom dark', ['#2a2226', '#45383e', '#d8e2dc', '#f4acb7']]
+];
+function applyTheme(id) {
+  const t = THEMES.some(([x]) => x === id) ? id : 'ember-dark';
+  if (t === 'ember-dark') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = t;
+  try { localStorage.setItem('tempo.theme', t); } catch {}
+}
+
 function renderSettings() {
   ++state.viewToken;
   const s = state.settings;
@@ -706,6 +721,16 @@ function renderSettings() {
   $('#content').className = 'content';
   $('#view-header').innerHTML = `<div class="vh-text"><div class="vh-kicker">Tempo</div><div class="vh-title">Settings</div></div>`;
   $('#view-body').innerHTML = `<div class="settings">
+    <div class="card">
+      <h3>Appearance</h3>
+      <div class="themes" role="radiogroup" aria-label="Colour theme">${THEMES.map(([id, name, sw]) => `
+        <label class="theme-pick${(s.theme || 'ember-dark') === id ? ' on' : ''}">
+          <input type="radio" name="theme" value="${id}" ${(s.theme || 'ember-dark') === id ? 'checked' : ''}/>
+          <span class="theme-sw">${sw.map((c) => `<i style="background:${c}"></i>`).join('')}</span>
+          <span>${esc(name)}</span>
+        </label>`).join('')}</div>
+    </div>
+
     <div class="card">
       <h3><span class="dot" style="background:var(--spotify)"></span>Spotify</h3>
       <p>Spotify lets each developer app sign in only 5 accounts, so everyone using Tempo connects with <b>their own</b> free Spotify app (needs Premium). ${state.sp.connected ? '' : 'The guide walks you through it in about 2 minutes.'}</p>
@@ -919,6 +944,11 @@ $('#view-body').addEventListener('change', guard(async (e) => {
   }
   if (e.target.name === 'sp-playback') await setSpotifyPlayback(e.target.value);
   if (e.target.name === 'sc-mode') await setSoundcloudMode(e.target.value);
+  if (e.target.name === 'theme') {
+    applyTheme(e.target.value);
+    document.querySelectorAll('.theme-pick').forEach((l) => l.classList.toggle('on', l.querySelector('input').checked));
+    return saveSettings({ theme: e.target.value });
+  }
   if (e.target.name === 'dc-line') return saveSettings({ discordStatusLine: e.target.value }).then(updateDiscord);
   if (e.target.name === 'sc-norm') {
     await saveSettings({ soundcloudLoudness: e.target.value });
@@ -3552,6 +3582,7 @@ async function installUpdate(btn) {
 // ---------------------------------------------------------------- boot
 (async function boot() {
   await refreshSettings();
+  applyTheme(state.settings.theme);
   document.body.classList.add(state.settings.platform === 'macos' ? 'darwin' : state.settings.platform);
   player.volume = state.settings.volume ?? 1;
   player.spotifyDeviceId = state.settings.spotifyDeviceId || '';

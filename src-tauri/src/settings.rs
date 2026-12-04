@@ -63,6 +63,8 @@ pub struct Settings {
     pub radar_features: bool,
     /// Look for a new version of Tempo at launch and every few hours.
     pub auto_update_check: bool,
+    /// Colour theme: "ember-dark", "ember-light", "blossom-light" or "blossom-dark".
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -101,6 +103,7 @@ impl Default for Settings {
             discord_listening_time: true,
             radar_features: false,
             auto_update_check: true,
+            theme: "ember-dark".into(),
         }
     }
 }

@@ -71,6 +71,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "discordListeningTime",
         "radarFeatures",
         "autoUpdateCheck",
+        "theme",
     ];
     let before = state.settings();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
@@ -95,6 +96,9 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
     } else {
         0.0
     };
+    if !["ember-dark", "ember-light", "blossom-light", "blossom-dark"].contains(&next.theme.as_str()) {
+        next.theme = "ember-dark".into();
+    }
     if !["song", "app"].contains(&next.discord_status_line.as_str()) {
         next.discord_status_line = "song".into();
     }
