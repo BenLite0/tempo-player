@@ -42,7 +42,7 @@ Everything else, including SoundCloud, mixes, local files, autoplay and Listen t
 
 ## Colour themes
 
-**Settings → Appearance** switches between four themes: **Ember dark** (the original), **Ember light**, and **Blossom light** and **Blossom dark** (from the [d8e2dc · ffffff · ffcad4 · f4acb7 · 9d8189](https://coolors.co/palette/d8e2dc-ffffff-ffcad4-f4acb7-9d8189) palette). The change applies right away.
+**Settings → Appearance** switches between five themes: **Ember dark** (the original), **Ember light**, **Blossom light** and **Blossom dark** (from the [d8e2dc · ffffff · ffcad4 · f4acb7 · 9d8189](https://coolors.co/palette/d8e2dc-ffffff-ffcad4-f4acb7-9d8189) palette), and **Liquid Glass**, inspired by macOS: the blurred artwork of what's playing fills the window, and the sidebar, side panels, player and cards float over it as frosted glass, with lists scrolling on under the player. The change applies right away.
 
 Tempo draws its own title bar in the theme's colours, with minimize, maximize and close on Windows and Linux (drag it to move the window, double-click it to maximize); on macOS the usual traffic lights sit on it. **Use the system's title bar** in the same section switches back to the system's own after a restart, for example on Linux tiling window managers.
 

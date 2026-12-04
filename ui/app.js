@@ -700,16 +700,42 @@ const THEMES = [
   ['ember-dark', 'Ember dark', ['#252422', '#403d39', '#fffcf2', '#eb5e28']],
   ['ember-light', 'Ember light', ['#fffcf2', '#e6dfd0', '#252422', '#eb5e28']],
   ['blossom-light', 'Blossom light', ['#ffffff', '#d8e2dc', '#ffcad4', '#c9677a']],
-  ['blossom-dark', 'Blossom dark', ['#2a2226', '#45383e', '#d8e2dc', '#f4acb7']]
+  ['blossom-dark', 'Blossom dark', ['#2a2226', '#45383e', '#d8e2dc', '#f4acb7']],
+  ['liquid-glass', 'Liquid Glass', ['#0b0d14', 'linear-gradient(135deg, #3a4fd8, #a23fc2)', '#ffffff', '#5eb0ff']]
 ];
 function applyTheme(id) {
   const t = THEMES.some(([x]) => x === id) ? id : 'ember-dark';
   if (t === 'ember-dark') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = t;
   try { localStorage.setItem('tempo.theme', t); } catch {}
+  glassArt = undefined;
+  setGlassArt(player.current?.artwork);
   // The window's title bar (drawn by the system) follows too: the sidebar's colour and the text colour.
   const css = getComputedStyle(document.documentElement);
   api.window.theme(!t.endsWith('-light'), css.getPropertyValue('--bg-2').trim(), css.getPropertyValue('--text').trim()).catch(() => {});
+}
+
+// Liquid Glass: the blurred artwork of what's playing sits behind the glass. Two layers, so the
+// next one fades in over the last once its picture has loaded.
+let glassArt;
+let glassFlip = false;
+function setGlassArt(url) {
+  if (document.documentElement.dataset.theme !== 'liquid-glass') return;
+  url = url || null;
+  if (url === glassArt) return;
+  glassArt = url;
+  const layers = document.querySelectorAll('.glass-bg i');
+  if (!url) return layers.forEach((l) => l.classList.remove('on'));
+  const img = new Image();
+  img.onload = () => {
+    if (glassArt !== url) return;
+    glassFlip = !glassFlip;
+    const next = layers[glassFlip ? 1 : 0];
+    next.style.backgroundImage = cssUrl(url);
+    next.classList.add('on');
+    layers[glassFlip ? 0 : 1].classList.remove('on');
+  };
+  img.src = url;
 }
 
 function renderSettings() {
@@ -1235,6 +1261,7 @@ function outputBadge() {
 function renderNowPlaying() {
   const t = player.current;
   $('#np-art').style.backgroundImage = cssUrl(t?.artwork);
+  setGlassArt(t?.artwork);
   $('#np-title').textContent = t ? t.title : 'Nothing playing';
   $('#np-artist').innerHTML = t ? artistLinks(t) : 'Pick something from your library';
   if (!t) return void ($('#np-badges').innerHTML = '');
