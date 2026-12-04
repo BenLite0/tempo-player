@@ -732,6 +732,8 @@ function renderSettings() {
           <span class="theme-sw">${sw.map((c) => `<i style="background:${c}"></i>`).join('')}</span>
           <span>${esc(name)}</span>
         </label>`).join('')}</div>
+      <label class="toggle" style="margin-top:16px"><input type="checkbox" id="system-titlebar" ${s.systemTitleBar ? 'checked' : ''}/> Use the system's title bar</label>
+      <p>Instead of Tempo's own, which takes the theme's colours. Takes effect the next time Tempo starts.</p>
     </div>
 
     <div class="card">
@@ -941,6 +943,12 @@ $('#view-body').addEventListener('change', guard(async (e) => {
     updateDiscord();
   }
   if (id === 'spotify-copy') await saveSettings({ preferSpotifyCopy: e.target.checked });
+  if (id === 'system-titlebar') {
+    await saveSettings({ systemTitleBar: e.target.checked });
+    // Remembered for the next launch's first paint; the window itself changes on restart.
+    try { localStorage.setItem('tempo.titlebar', titleBarKind({ ...state.settings, systemTitleBar: e.target.checked })); } catch {}
+    toast('Restart Tempo to switch title bars', { ms: 3000 });
+  }
   if (id === 'auto-update') {
     await saveSettings({ autoUpdateCheck: e.target.checked });
     scheduleUpdateChecks();
@@ -3581,10 +3589,47 @@ async function installUpdate(btn) {
   }
 }
 
+// ---------------------------------------------------------------- title bar
+// The window has no system frame (unless Settings → Appearance asks for the system's title bar),
+// so Tempo draws its own: a draggable strip with minimize, maximize and close on Windows and
+// Linux; on macOS the system's traffic lights sit on it.
+const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
+
+function titleBarKind(s = state.settings) {
+  if (s.systemTitleBar) return 'system';
+  return s.platform === 'macos' ? 'mac' : 'frameless';
+}
+
+function setupTitleBar() {
+  const kind = titleBarKind();
+  const root = document.documentElement.classList;
+  root.remove('tb-frameless', 'tb-mac');
+  if (kind !== 'system') root.add(`tb-${kind}`);
+  try { localStorage.setItem('tempo.titlebar', kind); } catch {}
+  syncMaximized();
+}
+
+async function syncMaximized() {
+  const max = await appWindow?.isMaximized?.().catch(() => false);
+  document.documentElement.classList.toggle('tb-maximized', !!max);
+  const b = $('[data-win="max"]');
+  if (b) b.title = max ? 'Restore' : 'Maximize', b.setAttribute('aria-label', b.title);
+}
+appWindow?.onResized?.(() => syncMaximized());
+
+$('#titlebar').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-win]');
+  if (!b || !appWindow) return;
+  if (b.dataset.win === 'min') appWindow.minimize();
+  if (b.dataset.win === 'max') appWindow.toggleMaximize();
+  if (b.dataset.win === 'close') appWindow.close();
+});
+
 // ---------------------------------------------------------------- boot
 (async function boot() {
   await refreshSettings();
   applyTheme(state.settings.theme);
+  setupTitleBar();
   document.body.classList.add(state.settings.platform === 'macos' ? 'darwin' : state.settings.platform);
   player.volume = state.settings.volume ?? 1;
   player.spotifyDeviceId = state.settings.spotifyDeviceId || '';

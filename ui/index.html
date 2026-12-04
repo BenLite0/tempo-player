@@ -8,6 +8,17 @@
 </head>
 <body>
   <div id="app">
+    <!-- Tempo's own title bar (the window has no system frame): drag it to move the window,
+         double-click to maximize. On macOS the system's traffic lights sit at its left. -->
+    <header class="titlebar" id="titlebar" data-tauri-drag-region>
+      <div class="tb-drag" data-tauri-drag-region></div>
+      <div class="tb-controls">
+        <button class="tb-btn" data-win="min" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 10 10"><path d="M0 4.5h10v1H0z"/></svg></button>
+        <button class="tb-btn" data-win="max" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 10 10" class="tb-max"><path d="M0 0h10v10H0V0Zm1 1v8h8V1H1Z"/></svg><svg viewBox="0 0 10 10" class="tb-restore"><path d="M2 0h8v8H8v2H0V2h2V0Zm1 1v1h5v5h1V1H3ZM1 3v6h6V3H1Z"/></svg></button>
+        <button class="tb-btn close" data-win="close" title="Close" aria-label="Close"><svg viewBox="0 0 10 10"><path d="M.7 0 5 4.3 9.3 0l.7.7L5.7 5 10 9.3l-.7.7L5 5.7.7 10 0 9.3 4.3 5 0 .7z"/></svg></button>
+      </div>
+    </header>
+
     <aside class="sidebar">
       <div class="brand">
         <svg viewBox="0 0 32 32" class="brand-mark" aria-hidden="true">

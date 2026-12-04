@@ -65,6 +65,8 @@ pub struct Settings {
     pub auto_update_check: bool,
     /// Colour theme: "ember-dark", "ember-light", "blossom-light" or "blossom-dark".
     pub theme: String,
+    /// Use the system's title bar instead of Tempo's own (takes effect at the next launch).
+    pub system_title_bar: bool,
 }
 
 impl Default for Settings {
@@ -104,6 +106,7 @@ impl Default for Settings {
             radar_features: false,
             auto_update_check: true,
             theme: "ember-dark".into(),
+            system_title_bar: false,
         }
     }
 }

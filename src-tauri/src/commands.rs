@@ -72,6 +72,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "radarFeatures",
         "autoUpdateCheck",
         "theme",
+        "systemTitleBar",
     ];
     let before = state.settings();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;

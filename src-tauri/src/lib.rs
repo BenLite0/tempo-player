@@ -115,6 +115,7 @@ pub fn run() {
 
             let settings_path = config_dir.join("settings.json");
             let settings = settings::Settings::load(&settings_path, default_library);
+            let system_title_bar = settings.system_title_bar;
             let _ = std::fs::create_dir_all(&settings.library_dir);
 
             let engine = audio::Engine::new(
@@ -151,6 +152,25 @@ pub fn run() {
                 engine,
                 cache_dir,
             ));
+
+            // The main window: with Tempo's own title bar (drawn in ui/, see .titlebar) unless the
+            // system's is asked for. macOS keeps its traffic-light buttons over Tempo's bar.
+            let cfg = app.config().app.windows.iter().find(|w| w.label == "main").cloned().ok_or("no main window in tauri.conf.json")?;
+            #[allow(unused_mut)]
+            let mut window = tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?;
+            #[cfg(target_os = "macos")]
+            {
+                if !system_title_bar {
+                    window = window.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                if !system_title_bar {
+                    window = window.decorations(false);
+                }
+            }
+            window.build()?;
 
             scweb::init(app.handle());
             radar::schedule(app.handle());

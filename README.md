@@ -44,6 +44,8 @@ Everything else, including SoundCloud, mixes, local files, autoplay and Listen t
 
 **Settings → Appearance** switches between four themes: **Ember dark** (the original), **Ember light**, and **Blossom light** and **Blossom dark** (from the [d8e2dc · ffffff · ffcad4 · f4acb7 · 9d8189](https://coolors.co/palette/d8e2dc-ffffff-ffcad4-f4acb7-9d8189) palette). The change applies right away.
 
+Tempo draws its own title bar in the theme's colours, with minimize, maximize and close on Windows and Linux (drag it to move the window, double-click it to maximize); on macOS the usual traffic lights sit on it. **Use the system's title bar** in the same section switches back to the system's own after a restart, for example on Linux tiling window managers.
+
 ## Updates
 
 Tempo checks for a new version a little after it starts and every few hours (turn this off in **Settings → Updates**, which also has a **Check for updates** button). When there is one, a card shows what's new with **Update and restart**: Tempo downloads the new version, installs it and reopens where you were. **Later** hides it until the next version.
