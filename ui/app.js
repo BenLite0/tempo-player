@@ -276,31 +276,39 @@ const VIEWS = {
   },
   'sc-artist': (v) => {
     let data = null;
-    const popular = v.tab === 'popular';
+    // Latest uploads, Popular (website connection only), and what the artist liked and reposted:
+    // both are public on SoundCloud, and a good way into music you wouldn't find otherwise.
+    const tab = ['popular', 'likes', 'reposts'].includes(v.tab) ? v.tab : 'latest';
     const def = {
       // Albums and playlists sit below the songs, so the list grows only when asked (no endless scroll).
       manualMore: true,
       kicker: 'SoundCloud artist', title: v.name || 'Artist', tint: 'soundcloud', round: true, refreshHeader: true, filter: false,
       actions: followButton('soundcloud', v.id),
+      empty: tab === 'likes' || tab === 'reposts'
+        ? `<div class="empty">${I.list}<h3>No ${tab} to show</h3><p>${esc(v.name || 'This artist')} hasn't ${tab === 'likes' ? 'liked' : 'reposted'} any songs yet, or SoundCloud didn't share them.</p></div>`
+        : undefined,
       load: async (cursor) => {
         if (!cursor) {
           data = await api.soundcloud.artist(v.id);
           const p = data.profile;
-          const tabs = data.popular?.length
-            ? `<button class="btn${popular ? '' : ' on'}" data-tab="latest">Latest</button><button class="btn${popular ? ' on' : ''}" data-tab="popular">Popular</button>`
-            : '';
+          const tabs = [['latest', 'Latest'], data.popular?.length ? ['popular', 'Popular'] : null, ['likes', 'Likes'], ['reposts', 'Reposts']]
+            .filter(Boolean)
+            .map(([k, label]) => `<button class="btn${tab === k ? ' on' : ''}" data-tab="${k}">${label}</button>`).join('');
           Object.assign(def, {
             title: p.name, art: p.artwork,
+            kicker: tab === 'likes' ? 'SoundCloud artist · Likes' : tab === 'reposts' ? 'SoundCloud artist · Reposts' : 'SoundCloud artist',
             sub: [p.fullName && p.fullName !== p.name ? p.fullName : '', p.city, p.followers != null ? `${Number(p.followers).toLocaleString()} followers` : ''].filter(Boolean).join(' · '),
             actions: tabs + followButton('soundcloud', p.id || v.id) + (def.actions || '').replace(/<button[^>]*id="follow-btn"[\s\S]*?<\/button>/, '')
           });
-          if (popular) return { tracks: data.popular, next: null };
+          if (tab === 'popular') return { tracks: data.popular || [], next: null };
         }
+        if (tab === 'likes') return api.soundcloud.artistLikes(v.id, cursor);
+        if (tab === 'reposts') return api.soundcloud.artistReposts(v.id, cursor);
         return api.soundcloud.artistTracks(v.id, cursor);
       },
       afterHeader: () => data && showTagChips('soundcloud', v.id, data.profile.name, data.profile.link),
       extra: () => {
-        if (!data) return '';
+        if (!data || tab === 'likes' || tab === 'reposts') return '';
         return cardGrid('Albums', data.lists.filter((x) => x.type === 'album'), 'sc-pl') + cardGrid('Playlists', data.lists.filter((x) => x.type !== 'album'), 'sc-pl');
       }
     };

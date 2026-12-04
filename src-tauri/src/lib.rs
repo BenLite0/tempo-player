@@ -234,6 +234,8 @@ pub fn run() {
             commands::sp_more_like,
             commands::sc_related,
             commands::sc_artist_tracks,
+            commands::sc_artist_likes,
+            commands::sc_artist_reposts,
             commands::sp_album,
             commands::sp_skip,
             commands::sp_pause,

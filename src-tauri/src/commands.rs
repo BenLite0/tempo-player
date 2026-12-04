@@ -322,6 +322,14 @@ pub async fn sc_artist(state: State<'_, AppState>, urn: String) -> R<Value> {
     soundcloud::artist(&state, &urn).await
 }
 #[tauri::command]
+pub async fn sc_artist_likes(state: State<'_, AppState>, urn: String, cursor: Option<Value>) -> R<soundcloud::Page> {
+    soundcloud::artist_likes(&state, &urn, cursor).await
+}
+#[tauri::command]
+pub async fn sc_artist_reposts(state: State<'_, AppState>, urn: String, cursor: Option<Value>) -> R<soundcloud::Page> {
+    soundcloud::artist_reposts(&state, &urn, cursor).await
+}
+#[tauri::command]
 pub async fn sc_artist_tracks(state: State<'_, AppState>, urn: String, cursor: Option<Value>) -> R<soundcloud::Page> {
     soundcloud::artist_tracks(&state, &urn, cursor).await
 }

@@ -71,7 +71,7 @@ Any build turns portable when you put an empty `portable` file next to `TempoPla
 
 Artist and album names are links everywhere: in song lists, on album pages and in the player bar.
 - **Spotify artist:** popular songs plus their albums, singles and compilations. Spotify removed "top tracks" for apps like Tempo in 2026, so Popular comes from Spotify's search, which ranks by popularity. **Spotify album:** every track, playable and mixable.
-- **SoundCloud artist:** their uploads (newest first), albums and playlists; in website mode also a **Popular** tab.
+- **SoundCloud artist:** their uploads (newest first), albums and playlists; in website mode also a **Popular** tab. **Likes** and **Reposts** show the songs the artist has liked and reposted (both are public on SoundCloud), one of the best ways into underground music.
 - **Your music:** an artist's songs and albums from your library, and full album track lists in disc/track order.
 
 **Back** (top left, Alt+← or the mouse's back button) returns to where you were.

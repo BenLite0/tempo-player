@@ -610,6 +610,23 @@ pub async fn artist_tracks(st: &AppState, urn: &str, cursor: Option<Value>) -> R
     paged(st, format!("/users/{id}/tracks?limit=50"), cursor).await
 }
 
+pub async fn artist_likes(st: &AppState, urn: &str, cursor: Option<Value>) -> Result<Page, String> {
+    let id = numeric_id(urn)?;
+    paged(st, format!("/users/{id}/track_likes?limit=50"), cursor).await
+}
+
+/// Reposted songs only: reposted playlists and albums are left out.
+pub async fn artist_reposts(st: &AppState, urn: &str, cursor: Option<Value>) -> Result<Page, String> {
+    let id = numeric_id(urn)?;
+    let url = cursor.as_ref().and_then(|c| c.as_str()).map(String::from).unwrap_or_else(|| format!("/stream/users/{id}/reposts?limit=50"));
+    let mut v = get(st, &url).await?;
+    let next = v["next_href"].as_str().map(|s| json!(s));
+    if let Some(items) = v["collection"].as_array_mut() {
+        items.retain(|i| i["track"].is_object());
+    }
+    Ok(page_of(&v, next))
+}
+
 fn numeric_id(urn: &str) -> Result<u64, String> {
     urn.rsplit(':').next().and_then(|s| s.parse().ok()).ok_or_else(|| "Unknown SoundCloud track".to_string())
 }

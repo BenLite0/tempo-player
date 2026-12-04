@@ -81,7 +81,9 @@ export const api = {
     useWebToken: (token) => invoke('sc_web_token', { token }),
     artist: (urn) => cached(`sc:${urn}`, () => invoke('sc_artist', { urn })),
     related: (urn) => invoke('sc_related', { urn }),
-    artistTracks: (urn, cursor) => invoke('sc_artist_tracks', { urn, cursor })
+    artistTracks: (urn, cursor) => invoke('sc_artist_tracks', { urn, cursor }),
+    artistLikes: (urn, cursor) => invoke('sc_artist_likes', { urn, cursor }),
+    artistReposts: (urn, cursor) => invoke('sc_artist_reposts', { urn, cursor })
   },
 
   history: {

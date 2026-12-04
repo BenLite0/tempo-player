@@ -120,6 +120,9 @@ pub fn allowed_path(path: &str) -> Option<&'static str> {
         ["users", urn] if urn_ok(urn) => Some("user"),
         ["users", urn, "tracks"] if urn_ok(urn) => Some("search"),
         ["users", urn, "playlists"] if urn_ok(urn) => Some("search"),
+        // what an artist liked and reposted (both public on SoundCloud)
+        ["users", urn, "likes", "tracks"] if urn_ok(urn) => Some("search"),
+        ["users", urn, "reposts", "tracks"] if urn_ok(urn) => Some("search"),
         ["playlists", urn, "tracks"] if urn_ok(urn) => Some("search"),
         _ => None,
     }
@@ -340,6 +343,9 @@ mod tests {
         assert_eq!(allowed_path("users/soundcloud:users:9"), Some("user"));
         assert_eq!(allowed_path("users/soundcloud:users:9/tracks"), Some("search"));
         assert_eq!(allowed_path("users/soundcloud:users:9/followings"), None);
+        assert_eq!(allowed_path("users/soundcloud:users:9/likes/tracks"), Some("search"));
+        assert_eq!(allowed_path("users/soundcloud:users:9/reposts/tracks"), Some("search"));
+        assert_eq!(allowed_path("users/soundcloud:users:9/likes/playlists"), None);
         assert_eq!(allowed_path("tracks/../me"), None);
         assert_eq!(allowed_path("tracks/1/comments"), None);
         assert_eq!(allowed_path("playlists/1"), None);

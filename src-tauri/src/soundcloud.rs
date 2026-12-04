@@ -754,6 +754,24 @@ pub async fn artist_tracks(st: &AppState, urn: &str, cursor: Option<Value>) -> R
     paged(st, &format!("/users/{urn}/tracks"), cursor, &[("access", "playable,preview".into())]).await
 }
 
+/// Songs an artist liked, most recent first. Likes are public on SoundCloud.
+pub async fn artist_likes(st: &AppState, urn: &str, cursor: Option<Value>) -> Result<Page, String> {
+    check_urn(urn)?;
+    if crate::scweb::active(st) {
+        return crate::scweb::artist_likes(st, urn, cursor).await;
+    }
+    paged(st, &format!("/users/{urn}/likes/tracks"), cursor, &[("access", "playable,preview".into())]).await
+}
+
+/// Songs an artist reposted, most recent first. Reposts are public too.
+pub async fn artist_reposts(st: &AppState, urn: &str, cursor: Option<Value>) -> Result<Page, String> {
+    check_urn(urn)?;
+    if crate::scweb::active(st) {
+        return crate::scweb::artist_reposts(st, urn, cursor).await;
+    }
+    paged(st, &format!("/users/{urn}/reposts/tracks"), cursor, &[("access", "playable,preview".into())]).await
+}
+
 /// Songs SoundCloud considers similar (used for autoplay when the queue runs out).
 pub async fn related(st: &AppState, urn: &str) -> Result<Vec<Track>, String> {
     check_urn(urn)?;
