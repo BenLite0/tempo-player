@@ -74,6 +74,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "theme",
         "systemTitleBar",
         "uiScale",
+        "mediaKeysGlobal",
     ];
     let before = state.settings();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
@@ -105,6 +106,9 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
     if !["song", "app"].contains(&next.discord_status_line.as_str()) {
         next.discord_status_line = "song".into();
     }
+    if next.media_keys_global != before.media_keys_global {
+        crate::media::set_global_keys(&app, next.media_keys_global)?;
+    }
     let saved = state.update_settings(|s| *s = next)?;
     if saved.output_device != before.output_device || saved.bit_perfect != before.bit_perfect {
         state.engine.set_output(saved.output_device.clone(), saved.bit_perfect);
@@ -120,6 +124,12 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
     }
     let _ = app.emit("settings://changed", ());
     Ok(())
+}
+
+/// What's playing, for the system's media controls and media keys.
+#[tauri::command]
+pub fn media_update(app: AppHandle, now: crate::media::NowPlaying) {
+    crate::media::update(&app, now);
 }
 
 #[tauri::command]

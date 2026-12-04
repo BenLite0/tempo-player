@@ -17,6 +17,10 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
+# media keys: the system's media controls (Windows SMTC, macOS Now Playing, Linux MPRIS; zbus, so
+# Linux needs no libdbus), and optionally taking the keys for Tempo alone
+souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] }
+tauri-plugin-global-shortcut = "2"
 minisign-verify = "0.3" # checks portable updates the way the updater checks installers
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

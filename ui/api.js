@@ -108,6 +108,10 @@ export const api = {
     set: (source, id, liked) => invoke('like_set', { source, id, liked })
   },
 
+  media: {
+    update: (now) => invoke('media_update', { now })
+  },
+
   discord: {
     set: (activity) => invoke('discord_set', { activity }),
     status: () => invoke('discord_status')

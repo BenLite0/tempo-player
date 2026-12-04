@@ -892,6 +892,8 @@ function renderSettings() {
       <p>Only when it's certainly the same recording: the same ISRC code, or the same title, artist and length to within 3 seconds with no remix, sped-up, live or other version in the title. Otherwise the song is skipped as before.</p>
       <label class="toggle" style="margin-top:10px"><input type="checkbox" id="spotify-copy" ${s.preferSpotifyCopy ? 'checked' : ''}/> Play SoundCloud songs from Spotify when it has the same recording</label>
       <p>Spotify streams in higher quality than SoundCloud's 160 kbps (lossless in the Spotify app). Only for SoundCloud uploads whose ISRC code matches a Spotify song, which is usually official label releases. Remixes, edits and the artist's own lossless files stay on SoundCloud.</p>
+      ${plat === 'windows' ? `<label class="toggle" style="margin-top:10px"><input type="checkbox" id="media-keys" ${s.mediaKeysGlobal ? 'checked' : ''}/> Media keys always control Tempo</label>
+      <p>Tempo shows in Windows' media controls like other players, and the play/pause, next and previous keys go to whichever player Windows picks, usually the last one that played. With this on, Tempo takes those keys for itself while it's open, so other apps (browsers, Spotify) don't get them.</p>` : ''}
     </div>
 
     <div class="card" id="update-card">
@@ -1035,6 +1037,14 @@ $('#view-body').addEventListener('change', guard(async (e) => {
     updateDiscord();
   }
   if (id === 'spotify-copy') await saveSettings({ preferSpotifyCopy: e.target.checked });
+  if (id === 'media-keys') {
+    try {
+      await saveSettings({ mediaKeysGlobal: e.target.checked });
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      throw err;
+    }
+  }
   if (id === 'system-titlebar') {
     await saveSettings({ systemTitleBar: e.target.checked });
     // Remembered for the next launch's first paint; the window itself changes on restart.
@@ -1237,6 +1247,35 @@ let seeking = false;
 const setRange = (el, v, max) => el.style.setProperty('--p', `${max ? (v / max) * 100 : 0}%`);
 
 playBtn.onclick = () => player.toggle();
+
+// ---------------------------------------------------------------- media keys
+// Tempo is registered with the system's media controls (Windows' volume pop-up and media keys,
+// macOS Now Playing, Linux MPRIS): presses arrive here and do what the on-screen buttons do.
+listen('media://control', ({ action, secs }) => {
+  if (action === 'toggle') return playBtn.click();
+  if (action === 'play') return void (!player.playing && playBtn.click());
+  if (action === 'pause') return void (player.playing && playBtn.click());
+  if (action === 'next') return $('#btn-next').click();
+  if (action === 'previous') return $('#btn-prev').click();
+  if (group.role === 'guest' || !player.current) return; // seeking follows the host
+  if (action === 'seekTo') player.seek(Math.max(0, secs));
+  if (action === 'seekBy') player.seek(Math.max(0, (player.position || 0) + secs));
+});
+// And they're told what's playing, with its position now and then so their progress bar keeps up.
+let mediaSentAt = 0;
+function sendNowPlaying() {
+  mediaSentAt = Date.now();
+  const t = player.current;
+  const dur = player.duration || (t?.durationMs || 0) / 1000;
+  api.media.update({
+    title: t?.title || '', artist: t?.artist || '', album: t?.album || '', artwork: t?.artwork || '',
+    durationMs: Math.round(dur * 1000), positionMs: Math.round((player.position || 0) * 1000),
+    state: !t ? 'stopped' : player.playing ? 'playing' : 'paused'
+  }).catch(() => {});
+}
+player.addEventListener('track', sendNowPlaying);
+player.addEventListener('state', sendNowPlaying);
+player.addEventListener('time', () => Date.now() - mediaSentAt > 10_000 && sendNowPlaying());
 $('#btn-next').onclick = () => (listenerControl('next') ? undefined : player.next());
 $('#btn-prev').onclick = () => (listenerControl('prev') ? undefined : player.prev());
 $('#btn-shuffle').onclick = () => player.toggleShuffle();

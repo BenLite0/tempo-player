@@ -69,6 +69,8 @@ pub struct Settings {
     pub system_title_bar: bool,
     /// How big everything is drawn: 1.0 = normal (0.8 to 1.5).
     pub ui_scale: f64,
+    /// Take the media keys for Tempo, so they control it whatever else is open.
+    pub media_keys_global: bool,
 }
 
 impl Default for Settings {
@@ -110,6 +112,7 @@ impl Default for Settings {
             theme: "ember-dark".into(),
             system_title_bar: false,
             ui_scale: 1.0,
+            media_keys_global: false,
         }
     }
 }

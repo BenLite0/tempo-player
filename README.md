@@ -40,6 +40,10 @@ None of the builds are code-signed yet, so each system warns the first time:
 
 Everything else, including SoundCloud, mixes, local files, autoplay and Listen together, works the same on all three, and people on different systems can listen together.
 
+## Media keys
+
+Tempo shows up in the system's media controls: Windows' volume pop-up and lock screen, macOS's Now Playing, and MPRIS on Linux. The play/pause, next and previous keys work like other players. On Windows the keys go to whichever player Windows picks, usually the last one that played. **Settings → Playback → Media keys always control Tempo** makes Tempo take them while it's open, so browsers and other apps don't get them.
+
 ## Colour themes
 
 **Settings → Appearance** switches between five themes: **Ember dark** (the original), **Ember light**, **Blossom light** and **Blossom dark** (from the [d8e2dc · ffffff · ffcad4 · f4acb7 · 9d8189](https://coolors.co/palette/d8e2dc-ffffff-ffcad4-f4acb7-9d8189) palette), and **Liquid Glass**, inspired by macOS: the blurred artwork of what's playing fills the window, and the sidebar, side panels, player and cards float over it as frosted glass, with lists scrolling on under the player. The change applies right away.

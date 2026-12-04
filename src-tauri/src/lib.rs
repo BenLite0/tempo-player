@@ -10,6 +10,7 @@ mod resume;
 mod stats;
 mod hls;
 mod library;
+mod media;
 mod mixes;
 mod scweb;
 mod oauth;
@@ -88,6 +89,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| media::on_key(app, shortcut, event))
+                .build(),
+        )
         .register_uri_scheme_protocol("cover", cover_protocol)
         .setup(|app| {
             let paths = app.path();
@@ -117,6 +123,7 @@ pub fn run() {
             let settings = settings::Settings::load(&settings_path, default_library);
             let system_title_bar = settings.system_title_bar;
             let ui_scale = commands::clamp_scale(settings.ui_scale);
+            let media_keys_global = settings.media_keys_global;
             let _ = std::fs::create_dir_all(&settings.library_dir);
 
             let engine = audio::Engine::new(
@@ -174,6 +181,12 @@ pub fn run() {
             let window = window.build()?;
             if (ui_scale - 1.0).abs() > f64::EPSILON {
                 let _ = commands::apply_zoom(&window, ui_scale);
+            }
+            media::start(app.handle(), &window);
+            if media_keys_global {
+                if let Err(e) = media::set_global_keys(app.handle(), true) {
+                    log::warn!("{e}");
+                }
             }
 
             scweb::init(app.handle());
@@ -235,6 +248,7 @@ pub fn run() {
             commands::sc_related,
             commands::sc_artist_tracks,
             commands::sc_artist_likes,
+            commands::media_update,
             commands::sc_artist_reposts,
             commands::sp_album,
             commands::sp_skip,
