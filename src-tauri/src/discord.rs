@@ -19,6 +19,21 @@ const RETRY: Duration = Duration::from_secs(15);
 
 static TX: OnceLock<Mutex<mpsc::Sender<Option<Value>>>> = OnceLock::new();
 
+/// What happened the last time Tempo talked to Discord, for Settings → Discord:
+/// (what, details, when in unix ms). `what`: "off" (nothing sent yet), "showing", "cleared",
+/// "no-discord" (no Discord app found), "refused" (Discord answered with an error).
+static STATUS: Mutex<(&str, String, u64)> = Mutex::new(("off", String::new(), 0));
+
+fn note(what: &'static str, detail: impl Into<String>) {
+    *STATUS.lock().unwrap() = (what, detail.into(), crate::settings::now_ms());
+}
+
+/// The last thing Discord said, for Settings.
+pub fn status() -> Value {
+    let (what, detail, at) = STATUS.lock().unwrap().clone();
+    json!({ "what": what, "detail": detail, "at": at })
+}
+
 /// Shows `activity` as your Discord status, or clears it (None).
 pub fn set(activity: Option<Value>) {
     let activity = activity.as_ref().and_then(clean);
@@ -122,10 +137,13 @@ fn run(rx: mpsc::Receiver<Option<Value>>) {
                 dirty = false; // not connected, so nothing is showing to clear
                 continue;
             }
-            conn = Conn::open();
-            if conn.is_none() {
-                continue; // Discord isn't running: try again in a while
-            }
+            conn = match Conn::open() {
+                Ok(c) => Some(c),
+                Err(why) => {
+                    note(if why.is_empty() { "no-discord" } else { "refused" }, why);
+                    continue; // Discord isn't running (or said no): try again in a while
+                }
+            };
         }
         if let Some(t) = last_sent {
             if t.elapsed() < GAP {
@@ -141,7 +159,13 @@ fn run(rx: mpsc::Receiver<Option<Value>>) {
         match c.send(1, &msg).and_then(|_| c.recv()) {
             Ok(reply) => {
                 if reply["evt"] == "ERROR" {
-                    log::warn!("Discord refused the status: {}", reply["data"]["message"]);
+                    let why = reply["data"]["message"].as_str().unwrap_or("no reason given").to_string();
+                    log::warn!("Discord refused the status: {why}");
+                    note("refused", why);
+                } else if let Some(a) = &want {
+                    note("showing", a["details"].as_str().unwrap_or_default());
+                } else {
+                    note("cleared", "");
                 }
                 last_sent = Some(Instant::now());
                 dirty = false;
@@ -187,7 +211,10 @@ fn candidates() -> Vec<std::path::PathBuf> {
 }
 
 impl Conn {
-    fn open() -> Option<Conn> {
+    /// Connects to the Discord app. Err("") when none is running; Err(reason) when one answered
+    /// but wouldn't take Tempo.
+    fn open() -> Result<Conn, String> {
+        let mut why = String::new();
         for path in candidates() {
             #[cfg(windows)]
             let s = std::fs::OpenOptions::new().read(true).write(true).open(&path);
@@ -198,16 +225,20 @@ impl Conn {
             let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
             let mut c = Conn { s };
             // Handshake; Discord answers with READY (or closes if something is wrong).
-            if c.send(0, &json!({ "v": 1, "client_id": CLIENT_ID })).is_ok() {
-                if let Ok(r) = c.recv() {
-                    if r["evt"] == "READY" {
-                        return Some(c);
-                    }
+            if let Err(e) = c.send(0, &json!({ "v": 1, "client_id": CLIENT_ID })) {
+                why = format!("Couldn't talk to Discord: {e}");
+                continue;
+            }
+            match c.recv() {
+                Ok(r) if r["evt"] == "READY" => return Ok(c),
+                Ok(r) => {
                     log::warn!("Discord said no: {r}");
+                    why = format!("Discord didn't accept Tempo: {}", r["data"]["message"].as_str().unwrap_or("no reason given"));
                 }
+                Err(e) => why = e.to_string(),
             }
         }
-        None
+        Err(why)
     }
 
     fn send(&mut self, op: u32, v: &Value) -> std::io::Result<()> {

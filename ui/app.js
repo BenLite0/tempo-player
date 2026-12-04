@@ -752,6 +752,7 @@ function renderSettings() {
       <label class="toggle" style="margin-top:10px"><input type="checkbox" id="dc-skip-sp" ${s.discordSkipSpotify ? 'checked' : ''}/> Leave Spotify songs to Spotify's own status</label>
       <p>Turn this on if your Spotify account is connected to Discord, so Spotify songs don't show up twice.</p>
       <label class="toggle"><input type="checkbox" id="dc-hide-local" ${s.discordHideLocal ? 'checked' : ''}/> Don't show my own files</label>
+      <div class="dc-status" id="dc-status"></div>
     </div>
 
     <div class="card">
@@ -801,7 +802,28 @@ function renderSettings() {
     </div>
   </div>`;
   fillStats();
+  fillDiscordStatus();
 }
+
+/** What Discord last said to Tempo, so you can tell why your status isn't showing. */
+async function fillDiscordStatus() {
+  const el = $('#dc-status');
+  if (!el) return;
+  const st = await api.discord.status().catch(() => null);
+  if (!st || !el.isConnected) return;
+  const ago = st.at ? ` (${timeAgo(st.at)})` : '';
+  const lines = {
+    off: state.settings.discordStatus === false
+      ? 'Off.'
+      : 'Nothing sent yet: Tempo tells Discord once a song is playing.',
+    showing: `<b class="ok">Discord accepted your status</b>${esc(ago)}: “${esc(st.detail)}”. If friends still don't see it, turn on <b>Share your activity</b> in Discord under <b>User Settings → Activity Privacy</b>, and make sure you're not set to Invisible.`,
+    cleared: `Status cleared${esc(ago)} (nothing playing).`,
+    'no-discord': `<b class="bad">Couldn't find the Discord app on this computer</b>${esc(ago)}. Status only works with the Discord desktop app running on the same computer (not Discord in a browser). If Discord runs as administrator, Tempo can't reach it.`,
+    refused: `<b class="bad">Discord didn't accept the status</b>${esc(ago)}: ${esc(st.detail)}`
+  };
+  el.innerHTML = lines[st.what] || '';
+}
+setInterval(() => state.view.type === 'settings' && fillDiscordStatus(), 3000);
 
 // ---------------------------------------------------------------- listening time
 // Counted while something is actually playing (not paused, not loading), per source, on this

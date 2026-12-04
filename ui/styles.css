@@ -493,3 +493,6 @@ html, body { overflow: clip; }
 .update-pop .up-notes a { text-decoration: underline; cursor: pointer; }
 .update-pop .up-why { color: var(--muted); margin: 10px 0 0; }
 .update-pop .up-actions { display: flex; gap: 8px; margin-top: 12px; }
+.dc-status { margin-top: 14px; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+.dc-status .ok { color: var(--spotify); }
+.dc-status .bad { color: #e5735a; }

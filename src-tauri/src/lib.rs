@@ -251,6 +251,7 @@ pub fn run() {
             commands::stats_add,
             commands::stats_reset,
             commands::discord_set,
+            commands::discord_status,
             commands::genres_artist_tags,
             commands::genres_tag_artists,
             commands::genres_open,

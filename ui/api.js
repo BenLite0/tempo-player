@@ -107,7 +107,8 @@ export const api = {
   },
 
   discord: {
-    set: (activity) => invoke('discord_set', { activity })
+    set: (activity) => invoke('discord_set', { activity }),
+    status: () => invoke('discord_status')
   },
 
   genres: {

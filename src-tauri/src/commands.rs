@@ -662,6 +662,10 @@ pub fn stats_reset(state: State<'_, AppState>) -> R<()> {
 pub fn discord_set(activity: Option<Value>) {
     crate::discord::set(activity)
 }
+#[tauri::command]
+pub fn discord_status() -> Value {
+    crate::discord::status()
+}
 
 // ---------------- Genres (MusicBrainz tags, ListenBrainz listeners) ----------------
 #[tauri::command]
