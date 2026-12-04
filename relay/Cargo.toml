@@ -1,6 +1,6 @@
 [package]
 name = "tempo-relay"
-version = "0.1.11"
+version = "0.1.12"
 description = "Group-listening relay for Tempo: rooms, presence, clock sync and playback-state fan-out over WebSockets"
 edition = "2021"
 license = "MIT"
