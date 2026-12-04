@@ -387,7 +387,7 @@ function header({ kicker, title, sub, subHtml, icon, art, actions = '', filter =
         ${noPlay ? '' : `<button class="btn primary" data-list="play">${I.play}${esc(playLabel)}</button>
         <button class="btn" data-list="shuffle">${I.shuffle}Shuffle</button>`}
         ${actions}
-        ${filter ? `<input class="filter" id="filter" placeholder="Filter" value="${esc(state.filter)}" />` : ''}
+        ${filter ? `<input class="filter" id="filter" placeholder="Search" value="${esc(state.filter)}" />` : ''}
       </div>
     </div>`;
 }
