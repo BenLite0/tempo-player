@@ -269,6 +269,10 @@ Anyone in the session can search Spotify (if they've connected it) and SoundClou
 
 **Spotify for your friends.** Each friend connects their own Spotify through the setup guide (it opens from the Listen together panel when they join). That avoids the 5-account limit entirely. Alternatively they can use your Client ID if you add their Spotify email under User Management.
 
+### Blend tastes
+
+In a session, **Blend tastes** (in the Listen together panel) asks everyone to blend. Each person who agrees shares a snapshot of their liked songs (a few pages from Spotify and SoundCloud) and most played songs (from History): titles, artists and ids only, never files. Every participant then gets a mix called "Blend · Ben + Sam": songs you have in common first, then each person's favourites by artists you share, then everyone's favourites taking turns, 50 songs in all, each marked with whose pick it is. Songs play from each person's own services (the same matching as the session); ones that aren't on yours are left out. Blending again replaces that mix. It needs a relay from Tempo 0.1.11 or later.
+
 ### Where the session runs
 
 You have two options:

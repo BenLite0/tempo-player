@@ -22,6 +22,10 @@ pub const BURST: u32 = 50;
 pub const SUGGESTS_PER_MINUTE: u32 = 10;
 /// Skip / back / seek requests one listener may send per minute (when the host allows them).
 pub const CONTROLS_PER_MINUTE: u32 = 30;
+/// Blend messages (asking, sharing a taste snapshot, answering) one member may send per minute.
+pub const BLENDS_PER_MINUTE: u32 = 8;
+/// What this relay can do beyond the basics, so apps can tell an older relay apart.
+pub const FEATURES: &[&str] = &["blend"];
 
 /// Counts events in a fixed time window.
 struct Window {
@@ -80,6 +84,7 @@ struct Member {
     burst: Window,
     suggests: Window,
     controls: Window,
+    blends: Window,
 }
 
 struct Room {
@@ -220,6 +225,7 @@ impl Hub {
             "s": now_ms(),
             "hostOnline": req.role == Role::Host || room.host_online(),
             "soundcloud": soundcloud,
+            "features": FEATURES,
         })
         .to_string();
         out.push(welcome);
@@ -240,6 +246,7 @@ impl Hub {
             burst: Window::new(Duration::from_secs(10), BURST),
             suggests: Window::new(Duration::from_secs(60), SUGGESTS_PER_MINUTE),
             controls: Window::new(Duration::from_secs(60), CONTROLS_PER_MINUTE),
+            blends: Window::new(Duration::from_secs(60), BLENDS_PER_MINUTE),
         });
         room.empty_since = None;
         if req.role == Role::Host {
@@ -293,6 +300,10 @@ impl Hub {
             );
             return;
         }
+        if kind == "blend" && !me.blends.allow() {
+            me.out.push(json!({ "t": "warn", "code": "slow-down", "message": "Too many blends at once. Try again in a minute." }).to_string());
+            return;
+        }
         if kind == "control" && !me.controls.allow() {
             me.out.push(
                 json!({ "t": "warn", "code": "slow-down", "message": "That's a lot of skipping. Give it a minute." }).to_string(),
@@ -344,6 +355,8 @@ impl Hub {
                 }
             }
             (_, "chat") | (_, "react") => room.send_all(&stamped, Some(conn)),
+            // Blend: anyone asks everyone, and those who agree share a taste snapshot with the room.
+            (_, "blend") => room.send_all(&stamped, Some(conn)),
             (Role::Host, "notice") => room.send_role(Role::Guest, &stamped),
             _ => {}
         }
@@ -451,6 +464,28 @@ mod tests {
         assert_eq!(guest.kinds()[..3], ["welcome", "meta", "state"]);
         assert_eq!(guest.last("state").unwrap()["seq"], 2);
         assert_eq!(guest.last("members").unwrap()["members"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn blends_go_to_everyone_else_and_are_rate_limited() {
+        let hub = Hub::new();
+        let host = Inbox::default();
+        let g1 = Inbox::default();
+        let g2 = Inbox::default();
+        let hc = hub.join(req("ROOM42", Role::Host, "h", SECRET), Box::new(host.clone())).unwrap();
+        let c1 = hub.join(req("ROOM42", Role::Guest, "g1", ""), Box::new(g1.clone())).unwrap();
+        hub.join(req("ROOM42", Role::Guest, "g2", ""), Box::new(g2.clone())).unwrap();
+        assert_eq!(host.last("welcome").unwrap()["features"], json!(["blend"]));
+        hub.message("ROOM42", c1, r#"{"t":"blend","op":"ask","id":"ab12"}"#);
+        assert_eq!(host.last("blend").unwrap()["from"]["id"], "g1");
+        assert_eq!(g2.last("blend").unwrap()["op"], "ask");
+        assert!(g1.last("blend").is_none(), "not echoed to the sender");
+        hub.message("ROOM42", hc, r#"{"t":"blend","op":"share","id":"ab12","snap":[]}"#);
+        assert_eq!(g1.last("blend").unwrap()["op"], "share");
+        for _ in 0..BLENDS_PER_MINUTE {
+            hub.message("ROOM42", c1, r#"{"t":"blend","op":"no","id":"x"}"#);
+        }
+        assert_eq!(g1.last("warn").unwrap()["code"], "slow-down");
     }
 
     #[test]

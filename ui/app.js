@@ -1,6 +1,6 @@
 import { api, listen, coverUrl } from './api.js';
 import { Player, pickSpotifyDevice } from './player.js';
-import { Group, parseInvite } from './group.js';
+import { Group, parseInvite, BLEND_MAX } from './group.js';
 import { InAppSpotify } from './spotify-sdk.js';
 import { rank, queryFor, describe, sameRecording, norm } from './match.js';
 
@@ -479,7 +479,7 @@ function rowHtml(t, i) {
   return `<div class="row${cur ? ' playing' : ''}${canStart(t) ? '' : ' disabled'}" data-i="${i}">
     <div class="r-num"><span class="n">${i + 1}</span><button class="icon-btn play-mini" data-row="play">${I.play}</button></div>
     <div class="r-main"><div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
-      <div class="r-text"><div class="r-title">${esc(t.title)}</div><div class="r-artist">${artistLinks(t)}</div></div></div>
+      <div class="r-text"><div class="r-title">${esc(t.title)}${t.blendBy ? `<span class="blend-by" title="Whose pick in the blend">${esc(t.blendBy)}</span>` : ''}</div><div class="r-artist">${artistLinks(t)}</div></div></div>
     <div class="r-album">${t._playedAt ? `<span class="r-when" title="${esc(new Date(t._playedAt).toLocaleString())}">${esc(timeAgo(t._playedAt))}</span>` : albumLink(t)}</div>
     <div class="r-q"><span class="badge src ${t.source}" title="${t.source}"></span>${qualityBadges(t)}${playsBadge(t)}</div>
     <div class="r-dur">${fmt((t.durationMs || 0) / 1000)}</div>
@@ -1942,6 +1942,199 @@ async function findSongs(list, token) {
   }
 }
 
+
+// ---------------------------------------------------------------- blend
+// "Blend tastes" in Listen together: whoever presses it asks everyone in the session; each person
+// who agrees shares a taste snapshot (their liked songs and most played songs: titles, artists,
+// ids, no files) through the session, and every participant's Tempo builds the same kind of mix
+// from all the snapshots: songs you share first, then songs by artists you share, then everyone's
+// favourites taking turns. Each person's copy plays from their own services.
+const blends = new Map(); // id -> { mine, askedByMe, shares: Map(memberId -> { name, snap }), timer, run }
+let tasteCache = null; // { at, snap }: reused for 10 minutes
+const BLEND_SIZE = 50;
+
+/** Your liked and most played songs, strongest first: [{ track, w, liked, plays }]. */
+async function tasteSnapshot() {
+  if (tasteCache && Date.now() - tasteCache.at < 10 * 60e3) return tasteCache.snap;
+  const byId = new Map();
+  const add = (t, { w = 0, liked = false, play = false } = {}) => {
+    if (!t?.id || !['spotify', 'soundcloud', 'local'].includes(t.source)) return;
+    const x = byId.get(t.id) || { track: t, w: 0, liked: false, plays: 0 };
+    x.w += w;
+    x.liked ||= liked;
+    if (play) x.plays += 1;
+    byId.set(t.id, x);
+  };
+  // What you actually play (History is on this computer: no requests).
+  for (const { track } of await api.history.list().catch(() => [])) add(restoreMixTrack(track), { w: 1, play: true });
+  // What you've liked: a few pages, so a blend costs only a handful of requests.
+  const pages = async (load, n) => {
+    let cursor = null;
+    for (let i = 0; i < n; i++) {
+      const p = await load(cursor).catch(() => null);
+      if (!p) return;
+      p.tracks.forEach((t) => add(t, { w: 3, liked: true }));
+      if ((cursor = p.next) == null) return;
+    }
+  };
+  if (state.sp.connected) await pages((c) => api.spotify.saved(c), 3);
+  if (state.sc.connected) await pages((c) => api.soundcloud.likes(c), 2);
+  const snap = [...byId.values()].sort((a, b) => b.w - a.w).slice(0, BLEND_MAX);
+  tasteCache = { at: Date.now(), snap };
+  return snap;
+}
+
+/** The same recording, across services: ISRC, or main artist and title. */
+const blendKey = (t) => (t.isrc ? `isrc:${t.isrc}` : `${describe(t).main}|${describe(t).title}`);
+const artistKeysOf = (t) => {
+  const d = describe(t);
+  return d.artists.length ? d.artists : d.main ? [d.main] : [];
+};
+
+/**
+ * The blend itself: up to 50 songs. `people`: [{ id, name, snap }], you included (id 'me').
+ * Returns { tracks: [{ track, by: [names] }], sharedSongs, sharedArtists }.
+ */
+function buildBlend(people) {
+  people = [...people].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  const songs = new Map(); // key -> { score, by: Map(personId -> { name, track, w }) }
+  const artistOwners = new Map(); // artist -> Set(personId)
+  for (const p of people) {
+    for (const x of p.snap) {
+      const k = blendKey(x.track);
+      const s = songs.get(k) || { key: k, score: 0, by: new Map() };
+      s.score += x.w;
+      if (!s.by.has(p.id)) s.by.set(p.id, { name: p.name, track: x.track, w: x.w });
+      songs.set(k, s);
+      for (const a of artistKeysOf(x.track)) {
+        if (!artistOwners.has(a)) artistOwners.set(a, new Set());
+        artistOwners.get(a).add(p.id);
+      }
+    }
+  }
+  const picked = new Map(); // key -> { track, by }
+  // Your own copy when you have the song; otherwise the first person's.
+  const take = (s, byIds = [...s.by.keys()]) => {
+    if (picked.has(s.key) || picked.size >= BLEND_SIZE) return;
+    const own = s.by.get('me') || s.by.get(byIds[0]) || [...s.by.values()][0];
+    picked.set(s.key, { track: own.track, by: [...s.by.values()].map((v) => v.name) });
+  };
+  // 1. Songs more than one of you have.
+  const shared = [...songs.values()].filter((s) => s.by.size > 1).sort((a, b) => b.by.size - a.by.size || b.score - a.score);
+  shared.slice(0, 15).forEach((s) => take(s));
+  // 2. Each person's favourites by artists more than one of you like, taking turns.
+  const sharedArtists = [...artistOwners.entries()].filter(([, o]) => o.size > 1).map(([a]) => a);
+  const sharedSet = new Set(sharedArtists);
+  const turns = (filter, limit) => {
+    const lists = people.map((p) => p.snap.filter((x) => filter(x)).map((x) => songs.get(blendKey(x.track))));
+    let added = 0;
+    for (let i = 0; added < limit && lists.some((l) => i < l.length); i++) {
+      for (const l of lists) {
+        const s = l[i];
+        if (!s || picked.has(s.key) || added >= limit || picked.size >= BLEND_SIZE) continue;
+        take(s);
+        added++;
+      }
+    }
+  };
+  turns((x) => artistKeysOf(x.track).some((a) => sharedSet.has(a)), 15);
+  // 3. Everyone's favourites, taking turns, until the mix is full.
+  turns(() => true, BLEND_SIZE);
+  return { tracks: [...picked.values()], sharedSongs: shared.length, sharedArtists: sharedArtists.length };
+}
+
+const myBlendName = () => group.name || state.settings.groupName || 'You';
+const blendLabel = (names, everyone) => (names.length > 1 && names.length === everyone ? (everyone === 2 ? 'Both' : 'Everyone') : names.join(' + '));
+
+/** Builds (or rebuilds) blend `id` as a mix, once there are at least two snapshots. */
+async function makeBlend(id) {
+  const b = blends.get(id);
+  if (!b?.mine || b.shares.size < 2) return;
+  const run = (b.run = (b.run || 0) + 1);
+  const people = [...b.shares.entries()].map(([pid, v]) => ({ id: pid, name: v.name, snap: v.snap }));
+  const { tracks, sharedSongs, sharedArtists } = buildBlend(people);
+  // Each song as it plays here: directly, your own copy, or the same recording on your services
+  // (looked up gently, one every second or so, only when needed).
+  const p = progressToast('Making your blend…');
+  const out = [];
+  let missing = 0;
+  for (let i = 0; i < tracks.length; i++) {
+    if (b.run !== run) return; // a newer snapshot arrived: that build takes over
+    const { track, by } = tracks[i];
+    const looked = knownMatch(track) === undefined;
+    const t = await resolveForMe(track).catch(() => null);
+    if (t) out.push({ ...t, blendBy: blendLabel(by, people.length) });
+    else missing++;
+    p.set((i + 1) / tracks.length, `Making your blend… ${i + 1} of ${tracks.length}`);
+    if (looked && t !== track) await new Promise((r) => setTimeout(r, 1200));
+  }
+  if (b.run !== run) return;
+  const names = people.map((x) => (x.id === 'me' ? myBlendName() : x.name)).sort((a, c) => a.localeCompare(c));
+  const name = `Blend · ${names.join(' + ')}`.slice(0, 80);
+  // One mix per group of people: a new blend replaces the last one.
+  for (const m of state.mixes.filter((m) => m.name === name)) await api.mixes.remove(m.id).catch(() => {});
+  const mix = await api.mixes.create(name);
+  await api.mixes.add(mix.id, out);
+  await refreshMixes();
+  b.mixId = mix.id;
+  p.done(`“${name}” is ready: ${out.length} songs${sharedArtists ? `, ${sharedArtists} artist${sharedArtists === 1 ? '' : 's'} in common` : ''}${sharedSongs ? `, ${sharedSongs} song${sharedSongs === 1 ? '' : 's'} you share` : ''}.${missing ? ` ${missing} ${missing === 1 ? "wasn't" : "weren't"} on your services.` : ''}`, 7000);
+  if (state.view.type === 'mix' && state.view.id === b.mixId) go(state.view, { back: true });
+  renderGroup();
+}
+
+function scheduleBlend(id) {
+  const b = blends.get(id);
+  if (!b?.mine) return;
+  clearTimeout(b.timer);
+  b.timer = setTimeout(() => makeBlend(id).catch((e) => toast(`Couldn't make the blend: ${e.message}`, { error: true })), 2500);
+}
+
+const startBlend = guard(async () => {
+  if (!group.canBlend) return toast('This session’s relay needs an update for blends.', { error: true });
+  if (!(await confirmDialog('Blend tastes with this session?', 'Everyone in the session is asked to join in. Tempo shares a snapshot of your liked and most played songs (titles and artists, no files) with the session, and each person who joins gets a mix of everyone’s picks.', { ok: 'Blend' }))) return;
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => x.toString(16).padStart(2, '0')).join('');
+  const b = { mine: true, askedByMe: true, shares: new Map() };
+  blends.set(id, b);
+  group.blendAsk(id);
+  const snap = await tasteSnapshot();
+  b.shares.set('me', { name: myBlendName(), snap });
+  group.blendShare(id, snap);
+  toast('Asked everyone to blend. The mix appears as people join in.', { ms: 4500 });
+});
+
+group.addEventListener('blend', async ({ detail: { op, id, from, snap } }) => {
+  if (!blends.has(id)) blends.set(id, { mine: false, shares: new Map() });
+  const b = blends.get(id);
+  if (op === 'share') {
+    if (!snap?.length) return;
+    b.shares.set(from.id, { name: from.name, snap });
+    return scheduleBlend(id);
+  }
+  if (op === 'no') {
+    if (b.askedByMe) toast(`${from.name} passed on the blend`, { ms: 3000 });
+    return;
+  }
+  // op === 'ask'
+  if (b.asked) return;
+  b.asked = true;
+  const ok = await confirmDialog(`${from.name} wants to blend tastes`, 'Tempo shares a snapshot of your liked and most played songs (titles and artists, no files) with this session, and makes you a mix of everyone’s picks. It costs only a few requests to Spotify and SoundCloud.', { ok: 'Blend' });
+  if (!ok) return group.blendDecline(id);
+  b.mine = true;
+  const mine = await tasteSnapshot().catch(() => []);
+  b.shares.set('me', { name: myBlendName(), snap: mine });
+  group.blendShare(id, mine);
+  scheduleBlend(id);
+});
+
+function blendSection() {
+  if (group.members.length < 2) return '';
+  if (!group.canBlend) return `<p class="g-note">Blending tastes needs this session's relay to be updated (redeploy it from the latest Tempo).</p>`;
+  const made = [...blends.values()].filter((b) => b.mixId && state.mixes.some((m) => m.id === b.mixId)).pop();
+  const mix = made && state.mixes.find((m) => m.id === made.mixId);
+  return `<div class="g-section"><button class="btn g-wide" data-g="blend">${I.mix}Blend tastes</button>
+    <p class="g-note">${mix ? `Your blend: <a class="link" data-g="open-blend" data-id="${esc(mix.id)}">${esc(mix.name)}</a>. Blend again to refresh it.` : 'Makes everyone a mix from each other’s liked and most played songs. Everyone is asked first.'}</p></div>`;
+}
+
 // ---------------------------------------------------------------- release radar
 // New releases from the artists you follow (the last 8 weeks, from Spotify and SoundCloud), and
 // upcoming ones (from ListenBrainz / MusicBrainz). Tempo checks in the background once a day.
@@ -2841,6 +3034,7 @@ function renderGroup() {
       <label class="toggle"><input type="checkbox" id="g-allow" ${s.groupAllowSuggestions ? 'checked' : ''}/> Let listeners add songs to your queue</label>
       <label class="toggle"><input type="checkbox" id="g-control" ${s.groupAllowControl ? 'checked' : ''}/> Let listeners skip, go back and seek</label>
       ${memberList()}
+      ${blendSection()}
       <button class="btn danger g-wide" data-g="leave">End session</button>`;
     return;
   }
@@ -2878,6 +3072,7 @@ function renderGroup() {
     ${upcoming.length ? `<div class="q-label">Up next</div>${upcoming.map((t) => `<div class="q-item"><div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div><div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}${matchTag(t)}</div></div></div>`).join('')}` : ''}
     ${group.hostMeta.allowSuggestions !== false ? `<p class="g-note">Press ${I.queue} on any song to add it to ${esc(host)}'s queue.</p>` : ''}
     ${memberList()}
+    ${blendSection()}
     <button class="btn g-wide" data-g="leave">Leave session</button>`;
 }
 
@@ -2996,6 +3191,11 @@ groupBody.addEventListener('click', guard(async (e) => {
   const b = e.target.closest('[data-g]');
   if (!b) return;
   const what = b.dataset.g;
+  if (what === 'blend') return startBlend();
+  if (what === 'open-blend') {
+    const m = state.mixes.find((x) => x.id === b.dataset.id);
+    return m && go({ type: 'mix', id: m.id, name: m.name });
+  }
   if (what === 'start') {
     const nameInput = $('#g-name');
     if (nameInput?.value.trim()) await saveSettings({ groupName: nameInput.value.trim() });

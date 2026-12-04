@@ -28,6 +28,8 @@ export function shareTrack(t) {
  * known-good fields only: right types, sane lengths, ids/links in their expected formats.
  */
 const SOURCES = new Set(['spotify', 'soundcloud', 'local']);
+/** Songs in one blend snapshot (a few hundred bytes each; the relay takes up to 256 KB a message). */
+export const BLEND_MAX = 200;
 const str = (v, n = 300) => (typeof v === 'string' ? v.slice(0, n) : '');
 const SP_ID = /^[A-Za-z0-9]{22}$/;
 export function cleanShared(t) {
@@ -142,6 +144,7 @@ export class Group extends EventTarget {
     this.allowSuggestions = true;
     this.allowControl = false;
     this.relaySoundcloud = false; // the relay can serve SoundCloud to session members
+    this.relayFeatures = new Set(); // e.g. 'blend' (older relays announce none)
     this._samples = [];
     this.offset = 0; // relay clock - local clock (ms)
     this.rtt = 0;
@@ -352,6 +355,7 @@ export class Group extends EventTarget {
         // a rough clock until the first pong arrives
         if (!this._samples.length && isFinite(m.s)) this.offset = m.s - now();
         this.relaySoundcloud = !!m.soundcloud;
+        this.relayFeatures = new Set((Array.isArray(m.features) ? m.features : []).filter((f) => typeof f === 'string').slice(0, 20));
         this.status = m.hostOnline ? 'live' : 'host-away';
         if (this.role === 'host') {
           this.status = 'live';
@@ -424,6 +428,24 @@ export class Group extends EventTarget {
         this.dispatchEvent(new CustomEvent('control', { detail }));
         return;
       }
+      case 'blend': {
+        // Blend: someone asks, those who agree share a taste snapshot (see blend in app.js).
+        const op = ['ask', 'share', 'no'].includes(m.op) ? m.op : null;
+        const id = typeof m.id === 'string' && /^[0-9a-f]{8,32}$/.test(m.id) ? m.id : null;
+        const from = { id: str(m.from?.id, 64), name: str(m.from?.name, 40) || 'A listener' };
+        if (!op || !id || !from.id) return;
+        const detail = { op, id, from };
+        if (op === 'share') {
+          detail.snap = (Array.isArray(m.snap) ? m.snap : []).slice(0, BLEND_MAX).map((x) => {
+            const track = cleanShared(x?.track);
+            if (!track) return null;
+            const w = Number.isFinite(+x.w) ? Math.min(Math.max(0, +x.w), 1000) : 1;
+            return { track, w, liked: x.liked === true, plays: Number.isFinite(+x.plays) ? Math.min(Math.max(0, Math.round(+x.plays)), 100000) : 0 };
+          }).filter(Boolean);
+        }
+        this.dispatchEvent(new CustomEvent('blend', { detail }));
+        return;
+      }
       case 'notice':
         if (this.role === 'guest' && typeof m.text === 'string') this.dispatchEvent(new CustomEvent('notice', { detail: str(m.text, 200) }));
         return;
@@ -459,6 +481,25 @@ export class Group extends EventTarget {
       case 'error':
         return this._fatal(m.message || 'The session ended.');
     }
+  }
+
+  // ---------------------------------------------------------------- blend
+  get canBlend() {
+    return this.active && this.relayFeatures.has('blend');
+  }
+  /** Asks everyone in the session to blend tastes. */
+  blendAsk(id) {
+    this._send({ t: 'blend', op: 'ask', id });
+  }
+  /** Shares a taste snapshot ([{ track, w, liked, plays }]) for blend `id`. */
+  blendShare(id, snap) {
+    this._send({
+      t: 'blend', op: 'share', id,
+      snap: snap.slice(0, BLEND_MAX).map((x) => ({ track: shareTrack(x.track), w: x.w, liked: !!x.liked, plays: x.plays || 0 }))
+    });
+  }
+  blendDecline(id) {
+    this._send({ t: 'blend', op: 'no', id });
   }
 
   // ---------------------------------------------------------------- host

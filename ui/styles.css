@@ -604,3 +604,4 @@ html.tb-frameless .tb-controls { display: flex; }
 .tb-btn.close:hover { background: #e81123; color: #fff; }
 .tb-btn .tb-restore, html.tb-maximized .tb-btn .tb-max { display: none; }
 html.tb-maximized .tb-btn .tb-restore { display: block; }
+.blend-by { margin-left: 8px; font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--text); vertical-align: 1px; }
