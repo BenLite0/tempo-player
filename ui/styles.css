@@ -179,6 +179,8 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .tracks { width: 100%; }
 .thead, .row { display: grid; grid-template-columns: 44px minmax(160px, 3fr) minmax(0, 2fr) 150px 92px 132px; align-items: center; gap: 12px; padding: 0 12px; }
 .thead { height: 34px; color: var(--faint); font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; border-bottom: 1px solid var(--line); margin-bottom: 6px; position: sticky; top: 0; background: var(--bg); z-index: 2; }
+/* A narrow column cuts its label short rather than running into the next one. */
+.thead > div { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .row { height: var(--row-h); border-radius: 8px; color: var(--muted); content-visibility: auto; contain-intrinsic-size: auto var(--row-h); }
 .row:hover { background: var(--panel); }
 .row.playing { color: var(--accent); }
@@ -660,12 +662,21 @@ html[data-theme="liquid-glass"] .glass-bg {
 .glass-bg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(8, 10, 16, .28), rgba(8, 10, 16, .5)); }
 html[data-theme="liquid-glass"] #app { position: relative; z-index: 1; padding: 8px; gap: 8px; grid-template-rows: 1fr; grid-template-areas: "side main queue"; }
 
-/* The panes. */
-html[data-theme="liquid-glass"] :is(.sidebar, .side-panel, .player, .card) {
+/* The panes. The sidebar's glass starts at the search box, with the Tempo logo above it on the
+   backdrop, and the side panels start at the same height, clear of the window buttons.
+   --sb-pad = the sidebar's top padding for each kind of title bar (as set further up). */
+html[data-theme="liquid-glass"] { --sb-pad: 18px; --glass-top: calc(var(--sb-pad) + 32px); }
+html[data-theme="liquid-glass"].tb-frameless { --sb-pad: 8px; }
+html[data-theme="liquid-glass"].tb-mac { --sb-pad: calc(40px / var(--zoom, 1)); }
+html[data-theme="liquid-glass"] :is(.side-panel, .player, .card),
+html[data-theme="liquid-glass"] .sidebar::before {
   background: var(--glass); border: 0; box-shadow: var(--glass-rim), 0 12px 40px rgba(0, 0, 0, .28);
   backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
 }
-html[data-theme="liquid-glass"] :is(.sidebar, .side-panel) { border-radius: 20px; margin-bottom: 84px; }
+html[data-theme="liquid-glass"] :is(.sidebar, .side-panel) { margin-bottom: 84px; }
+html[data-theme="liquid-glass"] .sidebar { position: relative; z-index: 0; background: none; border: 0; padding-top: var(--sb-pad); }
+html[data-theme="liquid-glass"] .sidebar::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; top: var(--glass-top); border-radius: 20px; z-index: -1; }
+html[data-theme="liquid-glass"] .side-panel { border-radius: 20px; margin-top: var(--glass-top); padding-top: 0; }
 html[data-theme="liquid-glass"] .card { border-radius: 20px; }
 html[data-theme="liquid-glass"] .player { position: fixed; left: 8px; right: 8px; bottom: 8px; height: 76px; z-index: 30; border-radius: 26px; }
 html[data-theme="liquid-glass"] .content,
@@ -713,5 +724,5 @@ html[data-theme="liquid-glass"] .tb-btn.close:hover { background: #e81123; }
 /* For people who've asked their system for less transparency: solid panes, no artwork. */
 @media (prefers-reduced-transparency: reduce) {
   html[data-theme="liquid-glass"] .glass-bg i { display: none; }
-  html[data-theme="liquid-glass"] :is(.sidebar, .side-panel, .player, .card, .thead) { background: #1b1e2a; backdrop-filter: none; }
+  html[data-theme="liquid-glass"] :is(.side-panel, .player, .card, .thead), html[data-theme="liquid-glass"] .sidebar::before { background: #1b1e2a; backdrop-filter: none; }
 }
