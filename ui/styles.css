@@ -582,10 +582,11 @@ html.tb-frameless .titlebar, html.tb-mac .titlebar { display: flex; }
 html.tb-frameless .sidebar { padding-top: 3px; }
 html.tb-mac .sidebar { padding-top: 40px; }
 html.tb-frameless .side-panel, html.tb-mac .side-panel { padding-top: 32px; }
-/* The page keeps 32px free at its top for the bar (the ::before below), and things that stick
-   while scrolling stick just under it. */
-html.tb-frameless .back-btn, html.tb-mac .back-btn,
-html.tb-frameless .thead, html.tb-mac .thead { top: 32px; }
+/* The page keeps 32px free at its top for the bar (the ::before below). The Back button sticks
+   just under the bar; a list's column header sticks flush with the window's top edge, over the
+   bar's backdrop (the window buttons stay on top of it). */
+html.tb-frameless .back-btn, html.tb-mac .back-btn { top: 32px; }
+html.tb-frameless .thead, html.tb-mac .thead { top: 0; z-index: 5; }
 /* Once the page scrolls, what passes under the bar is softened, so the buttons stay readable. */
 html.tb-frameless .content::before, html.tb-mac .content::before {
   content: ""; position: sticky; top: 0; display: block; flex: none; height: 32px; z-index: 4; pointer-events: none;
