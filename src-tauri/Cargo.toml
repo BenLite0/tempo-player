@@ -44,7 +44,8 @@ ebur128 = "0.1"   # BS.1770 loudness, for SoundCloud volume normalization
 [target.'cfg(windows)'.dependencies]
 wasapi = { version = "0.13", optional = true }
 # DPAPI, to encrypt logins in portable mode (already in the tree via Tauri)
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+# DWM: title bar colours that follow Tempo's theme
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Graphics_Dwm"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 coreaudio-sys = { version = "0.2", default-features = false, features = ["audio_unit", "core_audio"] }

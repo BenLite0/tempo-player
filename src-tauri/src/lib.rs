@@ -260,6 +260,7 @@ pub fn run() {
             commands::genres_tag_songs,
             commands::genres_all,
             commands::genres_mine,
+            commands::window_theme,
             commands::update_check,
             commands::update_install,
             commands::radar_get,

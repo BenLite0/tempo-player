@@ -707,6 +707,9 @@ function applyTheme(id) {
   if (t === 'ember-dark') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = t;
   try { localStorage.setItem('tempo.theme', t); } catch {}
+  // The window's title bar (drawn by the system) follows too: the sidebar's colour and the text colour.
+  const css = getComputedStyle(document.documentElement);
+  api.window.theme(!t.endsWith('-light'), css.getPropertyValue('--bg-2').trim(), css.getPropertyValue('--text').trim()).catch(() => {});
 }
 
 function renderSettings() {

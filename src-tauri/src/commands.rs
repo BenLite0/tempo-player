@@ -703,6 +703,42 @@ pub fn genres_mine(state: State<'_, AppState>) -> Value {
     state.genres.my_genres(&state.radar.followed())
 }
 
+// ---------------- Window ----------------
+/// "#rrggbb" → (r, g, b).
+fn hex_rgb(s: &str) -> Option<(u8, u8, u8)> {
+    let h = s.trim().strip_prefix('#').filter(|h| h.len() == 6)?;
+    let n = u32::from_str_radix(h, 16).ok()?;
+    Some(((n >> 16) as u8, (n >> 8) as u8, n as u8))
+}
+
+/// Makes the window's title bar match the colour theme: light or dark everywhere, and on
+/// Windows 11 the theme's own colours.
+#[tauri::command]
+pub fn window_theme(window: tauri::WebviewWindow, dark: bool, background: String, text: String) -> R<()> {
+    let _ = window.set_theme(Some(if dark { tauri::Theme::Dark } else { tauri::Theme::Light }));
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE};
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as windows_sys::Win32::Foundation::HWND;
+        let set = |attr: u32, value: u32| unsafe {
+            // Older Windows versions don't know some of these; they just keep their default.
+            DwmSetWindowAttribute(hwnd, attr as _, &value as *const u32 as *const _, std::mem::size_of::<u32>() as u32);
+        };
+        set(DWMWA_USE_IMMERSIVE_DARK_MODE as u32, dark as u32);
+        // COLORREF is 0x00BBGGRR.
+        let colorref = |(r, g, b): (u8, u8, u8)| u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16);
+        if let Some(c) = hex_rgb(&background) {
+            set(DWMWA_CAPTION_COLOR as u32, colorref(c));
+        }
+        if let Some(c) = hex_rgb(&text) {
+            set(DWMWA_TEXT_COLOR as u32, colorref(c));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (background, text);
+    Ok(())
+}
+
 // ---------------- Updates ----------------
 #[tauri::command]
 pub async fn update_check(app: AppHandle) -> R<Value> {

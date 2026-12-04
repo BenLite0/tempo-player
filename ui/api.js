@@ -121,6 +121,10 @@ export const api = {
     mine: () => invoke('genres_mine')
   },
 
+  window: {
+    theme: (dark, background, text) => invoke('window_theme', { dark, background, text })
+  },
+
   update: {
     check: () => invoke('update_check'),
     install: () => invoke('update_install')
