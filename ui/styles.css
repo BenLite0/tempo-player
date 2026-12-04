@@ -573,12 +573,25 @@ html, body { overflow: clip; }
 
 /* ---------------------------------------------------------------- title bar
    The window has no system frame (html.tb-frameless on Windows/Linux; html.tb-mac keeps macOS's
-   traffic lights over Tempo's bar). html without either: the system's own title bar. */
-.titlebar { grid-area: titlebar; display: none; height: 32px; align-items: stretch; background: var(--bg-2); border-bottom: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
+   traffic lights). Tempo's bar is a transparent strip over the top of the window, so the sidebar,
+   the page and the queue simply run up to the window's edge with no seam; only the window
+   buttons and the drag area sit on it. html without either class: the system's own title bar. */
+.titlebar { display: none; position: fixed; top: 0; left: 0; right: 0; height: 32px; z-index: 60; align-items: stretch; user-select: none; -webkit-user-select: none; }
 html.tb-frameless .titlebar, html.tb-mac .titlebar { display: flex; }
-html.tb-frameless #app, html.tb-mac #app { grid-template-rows: 32px 1fr 88px; grid-template-areas: "titlebar titlebar titlebar" "side main queue" "player player player"; }
-html.tb-mac .titlebar { padding-left: 78px; height: 30px; }
-html.tb-mac #app { grid-template-rows: 30px 1fr 88px; }
+/* The logo sits in the bar's row on Windows/Linux; below the traffic lights on macOS. */
+html.tb-frameless .sidebar { padding-top: 3px; }
+html.tb-mac .sidebar { padding-top: 40px; }
+html.tb-frameless .side-panel, html.tb-mac .side-panel { padding-top: 32px; }
+/* The page keeps 32px free at its top for the bar (the ::before below), and things that stick
+   while scrolling stick just under it. */
+html.tb-frameless .back-btn, html.tb-mac .back-btn,
+html.tb-frameless .thead, html.tb-mac .thead { top: 32px; }
+/* Once the page scrolls, what passes under the bar is softened, so the buttons stay readable. */
+html.tb-frameless .content::before, html.tb-mac .content::before {
+  content: ""; position: sticky; top: 0; display: block; flex: none; height: 32px; z-index: 4; pointer-events: none;
+  background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(12px); opacity: 0; transition: opacity .2s;
+}
+html.content-scrolled .content::before { opacity: 1; }
 .tb-drag { flex: 1; }
 .tb-controls { display: none; }
 html.tb-frameless .tb-controls { display: flex; }

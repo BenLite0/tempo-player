@@ -3616,6 +3616,8 @@ async function syncMaximized() {
   if (b) b.title = max ? 'Restore' : 'Maximize', b.setAttribute('aria-label', b.title);
 }
 appWindow?.onResized?.(() => syncMaximized());
+// The bar is see-through: once the page scrolls, it gets a soft backdrop (styles.css).
+$('#content').addEventListener('scroll', (e) => document.documentElement.classList.toggle('content-scrolled', e.target.scrollTop > 4), { passive: true });
 
 $('#titlebar').addEventListener('click', (e) => {
   const b = e.target.closest('[data-win]');
