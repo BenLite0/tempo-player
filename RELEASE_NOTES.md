@@ -1,26 +1,23 @@
-**Tempo 0.1.9** adds colour themes, shows why your Discord status isn't appearing, and fixes several bugs. It's the first version Tempo 0.1.8 can install by itself.
+**Tempo 0.1.10** lets the portable Windows copy update itself too, and the title bar now follows your colour theme.
 
 ## Install
 
-**Windows:** download **`Tempo_0.1.9_x64-setup.exe`** below and run it. It installs just for you, with no admin password needed. Windows may say "Windows protected your PC" because the app isn't code-signed; click **More info → Run anyway**. (The `.msi` is the same app for people who prefer MSI installers.)
+**Windows:** download **`Tempo_0.1.10_x64-setup.exe`** below and run it. It installs just for you, with no admin password needed. Windows may say "Windows protected your PC" because the app isn't code-signed; click **More info → Run anyway**. (The `.msi` is the same app for people who prefer MSI installers.)
 
-**Windows, no install:** download **`Tempo_0.1.9_x64_portable.zip`**, unzip it anywhere (a USB stick works) and run `TempoPlayer.exe`. It keeps its settings, library and encrypted logins in a `TempoData` folder beside it.
+**Windows, no install:** download **`Tempo_0.1.10_x64_portable.zip`**, unzip it anywhere (a USB stick works) and run `TempoPlayer.exe`. It keeps its settings, library and encrypted logins in a `TempoData` folder beside it.
 
-**macOS 11 or later (Apple Silicon and Intel):** download **`Tempo_0.1.9_universal.dmg`**, open it and drag Tempo to Applications (or use Homebrew: `brew tap benlite0/tempo` then `brew install --cask tempo`). The app isn't notarized by Apple yet, so the first time macOS says it can't verify Tempo: click **Done**, then go to **System Settings → Privacy & Security** and click **Open Anyway**. (`Tempo_0.1.9_universal_macOS.zip` is the same app without the disk image.)
+**macOS 11 or later (Apple Silicon and Intel):** download **`Tempo_0.1.10_universal.dmg`**, open it and drag Tempo to Applications (or use Homebrew: `brew tap benlite0/tempo` then `brew install --cask tempo`). The app isn't notarized by Apple yet, so the first time macOS says it can't verify Tempo: click **Done**, then go to **System Settings → Privacy & Security** and click **Open Anyway**. (`Tempo_0.1.10_universal_macOS.zip` is the same app without the disk image.)
 
-**Linux (x86-64):** **`Tempo_0.1.9_amd64.AppImage`** runs on most distros: make it executable (`chmod +x`) and run it. Or install the **`.deb`** (Debian, Ubuntu, Mint) or **`.rpm`** (Fedora, openSUSE).
+**Linux (x86-64):** **`Tempo_0.1.10_amd64.AppImage`** runs on most distros: make it executable (`chmod +x`) and run it. Or install the **`.deb`** (Debian, Ubuntu, Mint) or **`.rpm`** (Fedora, openSUSE).
 
 Then open **Settings** to connect your accounts. The README has the details.
 
-## What's new in 0.1.9
+## What's new in 0.1.10
 
-- **Colour themes.** **Settings → Appearance** has four: Ember dark (the original), Ember light, Blossom light and Blossom dark.
-- **Discord status check.** **Settings → Discord** now shows what Discord last said to Tempo: that it accepted your status, that Tempo couldn't find the Discord app, or Discord's own reason for refusing it.
-- **"Search" instead of "Filter"** in the box that narrows a list.
-- **Fixes:** importing files no longer stops at one unreadable file; a failed download of a SoundCloud original no longer leaves a partial file behind; a genre's Songs tab copes with a MusicBrainz hiccup and shows found songs right away.
-- **Security:** your SoundCloud sign-in is only ever sent to SoundCloud; the sign-in page ignores requests that didn't come from your own sign-in; saved SoundCloud originals can only be written inside your library.
+- **The portable Windows copy updates itself.** From now on, **Update and restart** works in the portable version too: Tempo downloads the new portable zip, checks its signature, swaps in the new `TempoPlayer.exe` and restarts. Your `TempoData` folder stays as it is. Portable copies before 0.1.10 can't do this yet, so unzip this version over your folder once.
+- **The title bar matches your theme.** On Windows 11 it takes the theme's colours; on Windows 10, macOS and Linux it switches between light and dark with the theme.
 
-Earlier updates: [0.1.8](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.8) (in-app updates, Spotify rate-limit fix), [0.1.7](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.7) (Release Radar, Genres page, Discord status), [0.1.6](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.6) (picking up where you left off, following artists, genre tags, tidier sidebar), [0.1.5](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.5) (same song from your other service, DRM songs via Spotify, Listen together matching, listening time), [0.1.4](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.4) (Spotify "too many requests" fix), [0.1.3](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.3) (artist pages), [0.1.2](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.2) (macOS Keychain, Homebrew, SoundCloud Loud and Fine-tune) and [0.1.1](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.1) (volume normalization, likes, History, Listen together controls).
+Earlier updates: [0.1.9](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.9) (colour themes, Discord status check, fixes), [0.1.8](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.8) (in-app updates, Spotify rate-limit fix), [0.1.7](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.7) (Release Radar, Genres page, Discord status), [0.1.6](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.6) (picking up where you left off, following artists, genre tags, tidier sidebar), [0.1.5](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.5) (same song from your other service, DRM songs via Spotify, Listen together matching, listening time), [0.1.4](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.4) (Spotify "too many requests" fix), [0.1.3](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.3) (artist pages), [0.1.2](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.2) (macOS Keychain, Homebrew, SoundCloud Loud and Fine-tune) and [0.1.1](https://github.com/BenLite0/tempo-player/releases/tag/v0.1.1) (volume normalization, likes, History, Listen together controls).
 
 ## Known limitations
 - Not code-signed yet, hence the warnings on first launch.
