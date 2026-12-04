@@ -177,7 +177,7 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 
 /* ---------- track table ---------- */
 .tracks { width: 100%; }
-.thead, .row { display: grid; grid-template-columns: 44px minmax(160px, 3fr) minmax(0, 2fr) 150px 64px 132px; align-items: center; gap: 12px; padding: 0 12px; }
+.thead, .row { display: grid; grid-template-columns: 44px minmax(160px, 3fr) minmax(0, 2fr) 150px 92px 132px; align-items: center; gap: 12px; padding: 0 12px; }
 .thead { height: 34px; color: var(--faint); font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; border-bottom: 1px solid var(--line); margin-bottom: 6px; position: sticky; top: 0; background: var(--bg); z-index: 2; }
 .row { height: var(--row-h); border-radius: 8px; color: var(--muted); content-visibility: auto; contain-intrinsic-size: auto var(--row-h); }
 .row:hover { background: var(--panel); }
@@ -198,7 +198,14 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .r-q { display: flex; gap: 6px; align-items: center; min-width: 0; }
 .r-plays { display: inline-flex; align-items: center; gap: 2px; color: var(--faint); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .r-plays svg { width: 10px; height: 10px; fill: currentColor; }
-.r-dur { text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; }
+.r-dur { display: flex; align-items: center; justify-content: flex-end; gap: 8px; font-variant-numeric: tabular-nums; font-size: 13px; }
+/* The heart beside the time: shows on hover, and stays once the song is liked. */
+.r-like { width: 28px; height: 28px; opacity: 0; }
+.row:hover .r-like, .r-like.liked, .r-like:focus-visible { opacity: 1; }
+.r-like svg { width: 17px; height: 17px; }
+.r-like svg path { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+.r-like.liked { color: var(--accent); }
+.r-like.liked svg path { fill: var(--accent); stroke: var(--accent); }
 .r-actions { display: flex; justify-content: flex-end; gap: 2px; opacity: 0; }
 .row:hover .r-actions { opacity: 1; }
 .r-actions .icon-btn { width: 30px; height: 30px; }

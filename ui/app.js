@@ -208,7 +208,7 @@ const VIEWS = {
     static: () => state.local.filter((t) => t.lossless),
     empty: `<div class="empty">${I.wave}<h3>No lossless files yet</h3><p>Import FLAC, ALAC, WAV or AIFF files to see them here.</p></div>`
   }),
-  'sp-liked': () => ({ kicker: 'Spotify', title: 'Liked Songs', icon: I.heart, tint: 'spotify', sub: 'Plays through Spotify Connect', load: (c) => api.spotify.saved(c) }),
+  'sp-liked': () => ({ kicker: 'Spotify', title: 'Liked Songs', icon: I.heart, tint: 'spotify', sub: 'Plays through Spotify Connect', load: (c) => api.spotify.saved(c).then(markLiked) }),
   'sp-pl': (v) => v.readable === false
     ? {
         kicker: 'Spotify playlist', title: v.name, art: v.artwork, tint: 'spotify', noMixAll: true, filter: false, playLabel: 'Play on Spotify',
@@ -220,7 +220,7 @@ const VIEWS = {
           <p>To add its songs to a mix or the queue, make it yours: in the Spotify app, open the playlist, then <b>⋯ → Add to other playlist → New playlist</b>.<br>The copy appears here with all its songs.</p></div>`
       }
     : { kicker: 'Spotify playlist', title: v.name, art: v.artwork, tint: 'spotify', sub: 'Plays through Spotify Connect', load: (c) => api.spotify.playlist(v.id, c) },
-  'sc-likes': () => ({ kicker: 'SoundCloud', title: 'Likes', icon: I.heart, tint: 'soundcloud', sub: 'Originals are used when the artist allows downloads', load: (c) => api.soundcloud.likes(c) }),
+  'sc-likes': () => ({ kicker: 'SoundCloud', title: 'Likes', icon: I.heart, tint: 'soundcloud', sub: 'Originals are used when the artist allows downloads', load: (c) => api.soundcloud.likes(c).then(markLiked) }),
   'sc-mine': () => ({ kicker: 'SoundCloud', title: 'My uploads', icon: I.upload, tint: 'soundcloud', load: (c) => api.soundcloud.mine(c) }),
   'sc-pl': (v) => ({ kicker: 'SoundCloud playlist', title: v.name, art: v.artwork, tint: 'soundcloud', load: (c) => api.soundcloud.playlist(v.id, c) }),
   tag: (v) => (v.tab === 'albums' ? tagAlbumsView(v.name) : v.tab === 'songs' ? tagSongsView(v.name) : tagView(v.name)),
@@ -455,6 +455,60 @@ function qualityBadges(t) {
   return `<span class="badge sp" title="Lossless when Spotify's Audio quality is set to Lossless">Connect</span>`;
 }
 
+// ---------------------------------------------------------------- likes
+// Spotify songs go to Liked Songs, SoundCloud songs to your SoundCloud likes. Any song row has a
+// heart (it stays visible once a song is liked), as does the player. What Tempo knows comes from
+// your liked lists as they load, the player's check and your own clicks; rows don't ask each
+// song's state, which would cost a request per song.
+const likeState = new Map(); // "source:id" -> true | false
+const likeKey = (t) => (t?.source === 'spotify' ? t.id : t?.source === 'soundcloud' ? t.urn : null);
+const likeWhere = (t) => (t.source === 'spotify' ? 'Liked Songs' : 'your SoundCloud likes');
+/** Liking needs you signed in to that service (a SoundCloud invite can play but not like). */
+const canLike = (t) => !!likeKey(t) && (t.source === 'spotify' ? state.sp.connected : state.sc.connected);
+const isLiked = (t) => likeState.get(`${t.source}:${likeKey(t)}`) === true;
+/** A page of your own likes: everything on it is liked. */
+function markLiked(page) {
+  for (const t of page?.tracks || []) if (likeKey(t)) likeState.set(`${t.source}:${likeKey(t)}`, true);
+  return page;
+}
+function likeCell(t) {
+  if (!canLike(t)) return '';
+  const on = isLiked(t);
+  return `<button class="icon-btn r-like${on ? ' liked' : ''}" data-row="like" title="${on ? 'Remove from' : 'Save to'} ${likeWhere(t)}" aria-pressed="${on}">${I.heart}</button>`;
+}
+/** Redraws every heart for this song: in the list and in the player. */
+function paintLikes(t) {
+  const key = `${t.source}:${likeKey(t)}`;
+  const list = visibleTracks();
+  document.querySelectorAll('#view-body .row').forEach((row) => {
+    const x = list[+row.dataset.i];
+    const btn = row.querySelector('.r-like');
+    if (!x || !btn || `${x.source}:${likeKey(x)}` !== key) return;
+    const on = isLiked(x);
+    btn.classList.toggle('liked', on);
+    btn.title = `${on ? 'Remove from' : 'Save to'} ${likeWhere(x)}`;
+    btn.setAttribute('aria-pressed', on);
+  });
+  renderLike();
+}
+/** Likes or unlikes a song; the hearts change at once and go back if it fails. */
+async function toggleLike(t) {
+  const id = likeKey(t);
+  if (!id) return;
+  const key = `${t.source}:${id}`;
+  const want = likeState.get(key) !== true;
+  likeState.set(key, want);
+  paintLikes(t);
+  try {
+    await api.likes.set(t.source, id, want);
+    toast(want ? `Saved to ${likeWhere(t)}` : `Removed from ${likeWhere(t)}`, { ms: 1800 });
+  } catch (e) {
+    likeState.set(key, !want);
+    paintLikes(t);
+    throw e;
+  }
+}
+
 function rowActions(t) {
   if (t.source === 'musicbrainz') return ''; // still being looked for on your services
   const guest = group.role === 'guest';
@@ -490,7 +544,7 @@ function rowHtml(t, i) {
       <div class="r-text"><div class="r-title">${esc(t.title)}${t.blendBy ? `<span class="blend-by" title="Whose pick in the blend">${esc(t.blendBy)}</span>` : ''}</div><div class="r-artist">${artistLinks(t)}</div></div></div>
     <div class="r-album">${t._playedAt ? `<span class="r-when" title="${esc(new Date(t._playedAt).toLocaleString())}">${esc(timeAgo(t._playedAt))}</span>` : albumLink(t)}</div>
     <div class="r-q"><span class="badge src ${t.source}" title="${t.source}"></span>${qualityBadges(t)}${playsBadge(t)}</div>
-    <div class="r-dur">${fmt((t.durationMs || 0) / 1000)}</div>
+    <div class="r-dur">${likeCell(t)}<span>${fmt((t.durationMs || 0) / 1000)}</span></div>
     <div class="r-actions">${rowActions(t)}</div>
   </div>`;
 }
@@ -600,6 +654,7 @@ $('#view-body').addEventListener('click', guard(async (e) => {
     state.tracks = state.tracks.filter((x) => x._playedAt !== t._playedAt);
     return drawTracks(VIEWS.history().empty);
   }
+  if (act === 'like') return toggleLike(t);
   if (act === 'reveal') return api.reveal(t.path);
   if (act === 'link') return api.openUrl(t.link);
   if (act === 'save') {
@@ -2682,8 +2737,6 @@ function timeAgo(ms) {
 // ---------------------------------------------------------------- like the playing song
 // Spotify songs go to Liked Songs, SoundCloud songs to your SoundCloud likes.
 const likeBtn = $('#np-like');
-const likeState = new Map(); // "source:id" -> true | false
-const likeKey = (t) => (t?.source === 'spotify' ? t.id : t?.source === 'soundcloud' ? t.urn : null);
 
 function renderLike() {
   const t = player.current;
@@ -2692,8 +2745,7 @@ function renderLike() {
   if (!id) return;
   const on = likeState.get(`${t.source}:${id}`) === true;
   likeBtn.classList.toggle('liked', on);
-  const where = t.source === 'spotify' ? 'Liked Songs' : 'your SoundCloud likes';
-  likeBtn.title = on ? `Remove from ${where}` : `Save to ${where}`;
+  likeBtn.title = on ? `Remove from ${likeWhere(t)}` : `Save to ${likeWhere(t)}`;
   likeBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
 }
 
@@ -2705,25 +2757,15 @@ async function refreshLike() {
   if (t.source === 'spotify' && !state.sp.connected) return;
   const v = await api.likes.status(t.source, id).catch(() => null);
   if (typeof v === 'boolean') likeState.set(`${t.source}:${id}`, v);
-  if (player.current === t) renderLike();
+  paintLikes(t);
 }
 
 likeBtn.addEventListener('click', guard(async () => {
   const t = player.current;
-  const id = likeKey(t);
-  if (!id || likeBtn.disabled) return;
-  const key = `${t.source}:${id}`;
-  const want = likeState.get(key) !== true;
-  likeState.set(key, want);
-  renderLike();
+  if (!likeKey(t) || likeBtn.disabled) return;
   likeBtn.disabled = true;
   try {
-    await api.likes.set(t.source, id, want);
-    toast(want ? `Saved to ${t.source === 'spotify' ? 'Liked Songs' : 'your SoundCloud likes'}` : 'Removed', { ms: 1800 });
-  } catch (e) {
-    likeState.set(key, !want);
-    renderLike();
-    throw e;
+    await toggleLike(t);
   } finally {
     likeBtn.disabled = false;
   }

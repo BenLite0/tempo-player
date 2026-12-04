@@ -159,6 +159,8 @@ Artist pages have a **Follow** button for both Spotify and SoundCloud, and the s
 
 The **Add to mix** button next to the song in the player bar puts the playing song (from any source, your own files included) into a mix or a new one. The ♡ beside it saves the playing song to your account: **Liked Songs** for Spotify, your **likes** for SoundCloud. It fills in when the song is already liked; click again to remove it.
 
+Every song in a list (search, artist pages, playlists, albums, mixes) has the same ♡ beside its time: hover a row to see it, and it stays filled once the song is liked. Songs in your Liked Songs and SoundCloud likes show filled; elsewhere Tempo only knows a song is liked once you've liked it in Tempo or played it, since checking every row would cost a request per song.
+
 - **Spotify:** if you connected Spotify before this version, reconnect once (Settings → Spotify → Disconnect, then Connect) so Tempo is allowed to save to your library. Tempo uses Spotify's current library endpoints (`/me/library`).
 - **SoundCloud:** needs you signed in to your own SoundCloud account (official sign-in or website mode). With only a friend's invite and no sign-in, there's no account to save to.
 - Your own files have no heart; they're already yours.
