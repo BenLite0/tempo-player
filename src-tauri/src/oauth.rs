@@ -119,10 +119,14 @@ fn handle(mut stream: TcpStream, path: &str, state: &str) -> Option<Result<Strin
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return None;
     }
+    // Only the browser that went through the sign-in knows `state`: anything else (another web
+    // page poking this port) is answered and ignored, so it can't end or fake the sign-in.
+    if query_get(&query, "state") != Some(state) {
+        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return None;
+    }
     let result = if let Some(err) = query_get(&query, "error") {
         Err(format!("Sign-in failed: {err}"))
-    } else if query_get(&query, "state") != Some(state) {
-        Err("Sign-in failed: state mismatch".to_string())
     } else if let Some(code) = query_get(&query, "code") {
         Ok(code.to_string())
     } else {
@@ -130,13 +134,14 @@ fn handle(mut stream: TcpStream, path: &str, state: &str) -> Option<Result<Strin
     };
     let (title, body) = match &result {
         Ok(_) => ("Connected ✓", "You can close this tab and return to Tempo.".to_string()),
-        Err(e) => ("Sign-in failed", e.clone()),
+        Err(e) => ("Sign-in failed", e.chars().take(300).collect::<String>()),
     };
+    let body = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     let html = format!(
         "<!doctype html><meta charset=utf-8><title>{title}</title><body style=\"font-family:system-ui;background:#252422;color:#fffcf2;display:grid;place-items:center;height:100vh;margin:0\"><div style=text-align:center><h2>{title}</h2><p>{body}</p></div>"
     );
     let resp = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         html.len(),
         html
     );

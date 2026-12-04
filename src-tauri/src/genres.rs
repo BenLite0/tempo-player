@@ -379,8 +379,10 @@ impl Genres {
     fn save(&self) {
         let bytes = {
             let mut c = self.cache.lock().unwrap();
-            c.albums.prune(MAX_PAGES);
-            c.songs.prune(MAX_PAGES);
+            // Album and song lists are bigger than artist pages: keep fewer, so genres.json stays
+            // small enough to rewrite often.
+            c.albums.prune(MAX_PAGES / 4);
+            c.songs.prune(MAX_PAGES / 4);
             if c.pages.len() > MAX_PAGES {
                 let mut oldest: Vec<(String, u64)> = c.pages.iter().map(|(k, v)| (k.clone(), v.1)).collect();
                 oldest.sort_by_key(|x| x.1);
@@ -769,12 +771,18 @@ impl Genres {
         let mut by_artist: Vec<Vec<TagSong>> = vec![];
         for a in &artists {
             let q = format!("arid:{} AND status:official AND NOT secondarytype:live AND NOT secondarytype:compilation", a.mbid);
-            if let Some(v) = self.mb(st, "/recording", &[("query", q), ("limit", "100".into())]).await? {
-                by_artist.push(songs_of(&v, "top"));
+            match self.mb(st, "/recording", &[("query", q), ("limit", "100".into())]).await {
+                Ok(Some(v)) => by_artist.push(songs_of(&v, "top")),
+                Ok(None) => {}
+                Err(e) => log::warn!("songs for {}: {e}", a.name), // one busy moment shouldn't sink the page
             }
         }
         let tagged_q = format!("tag:{}", quoted(&tag));
-        let mut tagged = self.mb(st, "/recording", &[("query", tagged_q), ("limit", "100".into())]).await?.map(|v| songs_of(&v, "tagged")).unwrap_or_default();
+        let mut tagged = match self.mb(st, "/recording", &[("query", tagged_q), ("limit", "100".into())]).await {
+            Ok(v) => v.map(|v| songs_of(&v, "tagged")).unwrap_or_default(),
+            Err(e) if by_artist.is_empty() => return Err(e),
+            Err(_) => vec![],
+        };
 
         let ids: Vec<String> = by_artist.iter().flatten().chain(tagged.iter()).map(|s| s.mbid.clone()).collect();
         let counts = self.popularity(st, "recording", &ids).await;

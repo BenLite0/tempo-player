@@ -322,14 +322,25 @@ impl Library {
             }
         }
         let mut copied = vec![];
+        let mut failed: Option<String> = None;
         for src in &sources {
             let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "track".into());
             let target = unique_target(&dest, &name);
-            std::fs::copy(src, &target).map_err(|e| format!("Couldn't copy {}: {e}", src.display()))?;
-            copied.push(target);
+            // One unreadable file shouldn't stop the rest (or leave the copied ones out of the library).
+            match std::fs::copy(src, &target) {
+                Ok(_) => copied.push(target),
+                Err(e) => {
+                    log::warn!("import {}: {e}", src.display());
+                    let _ = std::fs::remove_file(&target);
+                    failed.get_or_insert_with(|| format!("Couldn't copy {}: {e}", src.display()));
+                }
+            }
         }
         self.index(&copied, progress);
-        Ok(copied.len())
+        match failed {
+            Some(e) if copied.is_empty() => Err(e),
+            _ => Ok(copied.len()),
+        }
     }
 
     pub fn rescan(&self, roots: &[PathBuf], progress: &dyn Fn(usize, usize)) -> usize {

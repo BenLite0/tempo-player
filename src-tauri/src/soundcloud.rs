@@ -359,6 +359,10 @@ async fn get(st: &AppState, url_or_path: &str, query: &[(&str, String)]) -> Resu
     }
     check_backoff()?;
     let url = if url_or_path.starts_with("http") { url_or_path.to_string() } else { format!("{API}{url_or_path}") };
+    // Paging links come back through the UI; the sign-in token only ever goes to SoundCloud's API.
+    if !url.starts_with(&format!("{API}/")) {
+        return Err("Not a SoundCloud API link".into());
+    }
     for attempt in 0..2 {
         let res = st
             .http
@@ -919,8 +923,10 @@ pub async fn download_original(
     let url = original_url(st, urn).await?;
     let res =
         st.http.get(&url).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?;
-    let ext = if !original_format.is_empty() {
-        original_format.to_string()
+    // The format becomes the file extension, so only a short plain one is used (never a path).
+    let format = original_format.to_ascii_lowercase();
+    let ext = if !format.is_empty() && format.len() <= 5 && format.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        format
     } else {
         let ct = res.headers().get("content-type").and_then(|c| c.to_str().ok()).unwrap_or("").to_string();
         if ct.contains("flac") {
@@ -942,17 +948,24 @@ pub async fn download_original(
     let mut file = tokio::fs::File::create(&tmp).await.map_err(|e| e.to_string())?;
     let mut body = res.bytes_stream();
     let mut last_emit = 0u64;
-    while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|e| e.to_string())?;
-        tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await.map_err(|e| e.to_string())?;
-        got += chunk.len() as u64;
-        if total > 0 && got - last_emit > total / 50 {
-            last_emit = got;
-            let _ = app.emit("download://progress", json!({ "id": track_id, "progress": got as f64 / total as f64 }));
+    let copied: Result<(), String> = async {
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(|e| e.to_string())?;
+            tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await.map_err(|e| e.to_string())?;
+            got += chunk.len() as u64;
+            if total > 0 && got - last_emit > total / 50 {
+                last_emit = got;
+                let _ = app.emit("download://progress", json!({ "id": track_id, "progress": got as f64 / total as f64 }));
+            }
         }
+        tokio::io::AsyncWriteExt::flush(&mut file).await.map_err(|e| e.to_string())
     }
-    tokio::io::AsyncWriteExt::flush(&mut file).await.map_err(|e| e.to_string())?;
+    .await;
     drop(file);
+    if let Err(e) = copied {
+        let _ = tokio::fs::remove_file(&tmp).await; // no half-downloaded files left behind
+        return Err(e);
+    }
     tokio::fs::rename(&tmp, &target).await.map_err(|e| e.to_string())?;
     Ok(target)
 }

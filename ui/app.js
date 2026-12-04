@@ -1919,12 +1919,11 @@ async function findSongs(list, token) {
     const want = list[i];
     const found = await resolveForMe(want).catch(() => null);
     if (token !== state.viewToken) return;
-    if (i + 1 < list.length) await new Promise((r) => setTimeout(r, 2000));
-    if (token !== state.viewToken) return;
     list[i] = found
       ? { ...found, _group: want._group }
       : { ...want, _finding: false, unplayableReason: 'Not found on Spotify, SoundCloud or in your music' };
     redraw();
+    if (i + 1 < list.length) await new Promise((r) => setTimeout(r, 2000));
   }
 }
 

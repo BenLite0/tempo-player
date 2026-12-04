@@ -140,6 +140,10 @@ async fn client_id(st: &AppState) -> Result<String, String> {
 fn with_client_id(path_or_url: &str, id: &str) -> Result<String, String> {
     let full = if path_or_url.starts_with("http") { path_or_url.to_string() } else { format!("{API}{path_or_url}") };
     let mut url = url::Url::parse(&full).map_err(|e| e.to_string())?;
+    // Paging links come back through the UI; the sign-in token only ever goes to SoundCloud.
+    if url.scheme() != "https" || url.host_str() != Some("api-v2.soundcloud.com") {
+        return Err("Not a SoundCloud link".into());
+    }
     let pairs: Vec<(String, String)> =
         url.query_pairs().filter(|(k, _)| k != "client_id").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
     url.query_pairs_mut().clear().extend_pairs(pairs).append_pair("client_id", id);
