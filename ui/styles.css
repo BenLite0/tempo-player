@@ -445,10 +445,10 @@ input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
 .m-tag { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; line-height: 15px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); vertical-align: 1px; }
 .m-tag.off { background: color-mix(in srgb, var(--muted) 16%, transparent); color: var(--muted); }
 .g-members { display: flex; flex-direction: column; gap: 2px; }
-.g-member { display: flex; align-items: center; gap: 10px; padding: 6px 8px; font-size: 13px; }
+.g-member { display: flex; align-items: center; gap: 12px; padding: 6px 8px; font-size: 13px; }
 .g-member small { color: var(--faint); }
 .g-member .badge { margin-left: auto; }
-.g-avatar { width: 26px; height: 26px; border-radius: 50%; background: var(--panel-2); color: var(--text); display: grid; place-items: center; font-weight: 700; font-size: 12px; }
+.g-avatar { width: 36px; height: 36px; flex: none; border-radius: 50%; background: var(--panel-2); color: var(--text); display: grid; place-items: center; font-weight: 700; font-size: 14px; }
 .group-body .toggle { margin: 14px 0 6px; }
 
 /* A guest follows the host: their own transport is read-only. */
@@ -791,5 +791,5 @@ html[data-theme^="liquid-glass"] .tb-btn.close:hover { background: #e81123; }
 .sp-usage:empty { display: none; }
 /* Profile picture (Listen together). */
 .g-avatar.has-pic { background: center/cover no-repeat; }
-.g-avatar.big { width: 44px; height: 44px; font-size: 17px; flex: none; }
+.g-avatar.big { width: 56px; height: 56px; font-size: 21px; }
 .av-pick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 4px; }
