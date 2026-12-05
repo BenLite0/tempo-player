@@ -52,6 +52,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "outputDevice",
         "bitPerfect",
         "groupName",
+        "groupAvatar",
         "relayUrl",
         "groupAllowSuggestions",
         "groupAllowControl",
@@ -103,6 +104,12 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         next.theme = "ember-dark".into();
     }
     next.ui_scale = clamp_scale(next.ui_scale);
+    // A small picture made by Tempo itself (see ui/app.js); anything else is dropped.
+    let a = next.group_avatar.as_str();
+    let b64 = a.strip_prefix("data:image/jpeg;base64,");
+    if !(a.is_empty() || (a.len() <= 16 * 1024 && b64.is_some_and(|b| b.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))))) {
+        next.group_avatar = String::new();
+    }
     if !["song", "app"].contains(&next.discord_status_line.as_str()) {
         next.discord_status_line = "song".into();
     }

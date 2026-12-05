@@ -96,6 +96,9 @@ export function parseInvite(text, defaultRelay) {
   return null;
 }
 
+/** A profile picture as the relay passes it on: a small image as a plain base64 data: URL. */
+const AVATAR = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
 export class Group extends EventTarget {
   /**
    * @param player   the Player
@@ -204,6 +207,11 @@ export class Group extends EventTarget {
   rename(name) {
     this.name = name;
     this._send({ t: 'rename', name });
+  }
+
+  /** Your profile picture for the member list (a small data: URL; '' = your initial). */
+  setAvatar(avatar) {
+    this._send({ t: 'profile', avatar: avatar || '' });
   }
 
   suggest(track) {
@@ -357,6 +365,8 @@ export class Group extends EventTarget {
         this.relaySoundcloud = !!m.soundcloud;
         this.relayFeatures = new Set((Array.isArray(m.features) ? m.features : []).filter((f) => typeof f === 'string').slice(0, 20));
         this.status = m.hostOnline ? 'live' : 'host-away';
+        // Your picture, from Settings (older relays ignore it). Sent again after a reconnect.
+        if (this.getAvatar?.()) this._send({ t: 'profile', avatar: this.getAvatar() });
         if (this.role === 'host') {
           this.status = 'live';
           this._sendMeta();
@@ -373,7 +383,8 @@ export class Group extends EventTarget {
         this.members = (Array.isArray(m.members) ? m.members : []).slice(0, 64).map((x) => ({
           id: str(x?.id, 64),
           name: str(x?.name, 40) || 'Listener',
-          role: x?.role === 'host' ? 'host' : 'guest'
+          role: x?.role === 'host' ? 'host' : 'guest',
+          avatar: AVATAR.test(x?.avatar || '') && x.avatar.length <= 16384 ? x.avatar : ''
         }));
         if (this.role === 'guest') this.status = m.hostOnline ? 'live' : 'host-away';
         this._emit();

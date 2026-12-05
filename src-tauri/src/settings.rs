@@ -19,6 +19,8 @@ pub struct Settings {
     pub bit_perfect: bool,
     /// Name shown to others in a group listening session.
     pub group_name: String,
+    /// Profile picture in Listen together: a small JPEG as a data: URL (empty = initials).
+    pub group_avatar: String,
     /// Group listening relay server (e.g. https://tempo-relay.onrender.com).
     pub relay_url: String,
     /// Whether people listening along may add songs to the host's queue.
@@ -87,6 +89,7 @@ impl Default for Settings {
             output_device: None,
             bit_perfect: true,
             group_name: String::new(),
+            group_avatar: String::new(),
             relay_url: String::new(),
             group_allow_suggestions: true,
             group_allow_control: false,

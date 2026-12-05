@@ -25,7 +25,9 @@ pub const CONTROLS_PER_MINUTE: u32 = 30;
 /// Blend messages (asking, sharing a taste snapshot, answering) one member may send per minute.
 pub const BLENDS_PER_MINUTE: u32 = 8;
 /// What this relay can do beyond the basics, so apps can tell an older relay apart.
-pub const FEATURES: &[&str] = &["blend"];
+pub const FEATURES: &[&str] = &["blend", "avatar"];
+/// A profile picture: a small JPEG, PNG or WebP as a data: URL (Tempo sends about 3–6 KB).
+pub const MAX_AVATAR: usize = 16 * 1024;
 
 /// Counts events in a fixed time window.
 struct Window {
@@ -78,6 +80,8 @@ impl Outbox for UnboundedSender<String> {
 struct Member {
     id: String,
     name: String,
+    /// Profile picture (data: URL), or empty.
+    avatar: String,
     role: Role,
     conn: u64,
     out: Box<dyn Outbox>,
@@ -102,8 +106,17 @@ impl Room {
     }
 
     fn roster(&self) -> String {
-        let members: Vec<Value> =
-            self.members.iter().map(|m| json!({ "id": m.id, "name": m.name, "role": m.role.as_str() })).collect();
+        let members: Vec<Value> = self
+            .members
+            .iter()
+            .map(|m| {
+                let mut v = json!({ "id": m.id, "name": m.name, "role": m.role.as_str() });
+                if !m.avatar.is_empty() {
+                    v["avatar"] = json!(m.avatar);
+                }
+                v
+            })
+            .collect();
         json!({ "t": "members", "members": members, "hostOnline": self.host_online() }).to_string()
     }
 
@@ -151,6 +164,19 @@ fn clean_name(name: &str) -> String {
         "Listener".into()
     } else {
         n.to_string()
+    }
+}
+
+/// A picture as a data: URL of a common image type, plain base64 and small; anything else is dropped.
+fn clean_avatar(s: &str) -> String {
+    let ok = ["data:image/jpeg;base64,", "data:image/png;base64,", "data:image/webp;base64,"]
+        .iter()
+        .find_map(|p| s.strip_prefix(p))
+        .is_some_and(|b| !b.is_empty() && b.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=')));
+    if ok && s.len() <= MAX_AVATAR {
+        s.to_string()
+    } else {
+        String::new()
     }
 }
 
@@ -240,6 +266,7 @@ impl Hub {
         room.members.push(Member {
             id,
             name,
+            avatar: String::new(),
             role: req.role,
             conn,
             out,
@@ -344,6 +371,18 @@ impl Hub {
                     let roster = room.roster();
                     room.send_all(&roster, None);
                 }
+            }
+            // A profile picture for the member list (an empty one removes it).
+            (_, "profile") => {
+                let a = clean_avatar(msg.get("avatar").and_then(Value::as_str).unwrap_or_default());
+                if let Some(m) = room.members.iter_mut().find(|m| m.conn == conn) {
+                    if m.avatar == a {
+                        return;
+                    }
+                    m.avatar = a;
+                }
+                let roster = room.roster();
+                room.send_all(&roster, None);
             }
             (Role::Guest, "suggest") => room.send_role(Role::Host, &stamped),
             // Skip / back / seek: the host decides whether to honour it.
@@ -475,7 +514,7 @@ mod tests {
         let hc = hub.join(req("ROOM42", Role::Host, "h", SECRET), Box::new(host.clone())).unwrap();
         let c1 = hub.join(req("ROOM42", Role::Guest, "g1", ""), Box::new(g1.clone())).unwrap();
         hub.join(req("ROOM42", Role::Guest, "g2", ""), Box::new(g2.clone())).unwrap();
-        assert_eq!(host.last("welcome").unwrap()["features"], json!(["blend"]));
+        assert_eq!(host.last("welcome").unwrap()["features"], json!(["blend", "avatar"]));
         hub.message("ROOM42", c1, r#"{"t":"blend","op":"ask","id":"ab12"}"#);
         assert_eq!(host.last("blend").unwrap()["from"]["id"], "g1");
         assert_eq!(g2.last("blend").unwrap()["op"], "ask");
@@ -486,6 +525,28 @@ mod tests {
             hub.message("ROOM42", c1, r#"{"t":"blend","op":"no","id":"x"}"#);
         }
         assert_eq!(g1.last("warn").unwrap()["code"], "slow-down");
+    }
+
+    #[test]
+    fn profile_pictures_go_in_the_member_list() {
+        let hub = Hub::new();
+        let host = Inbox::default();
+        let g1 = Inbox::default();
+        hub.join(req("ROOM42", Role::Host, "h", SECRET), Box::new(host.clone())).unwrap();
+        let c1 = hub.join(req("ROOM42", Role::Guest, "g1", ""), Box::new(g1.clone())).unwrap();
+        let pic = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+        hub.message("ROOM42", c1, &json!({ "t": "profile", "avatar": pic }).to_string());
+        let members = host.last("members").unwrap()["members"].clone();
+        let me = members.as_array().unwrap().iter().find(|m| m["id"] == "g1").unwrap().clone();
+        assert_eq!(me["avatar"], pic);
+        assert!(members.as_array().unwrap().iter().find(|m| m["id"] == "h").unwrap().get("avatar").is_none());
+        // not a picture, or too big: dropped
+        hub.message("ROOM42", c1, r#"{"t":"profile","avatar":"javascript:alert(1)"}"#);
+        let members = host.last("members").unwrap()["members"].clone();
+        assert!(members.as_array().unwrap().iter().find(|m| m["id"] == "g1").unwrap().get("avatar").is_none());
+        let big = format!("data:image/png;base64,{}", "A".repeat(MAX_AVATAR));
+        assert_eq!(clean_avatar(&big), "");
+        assert_eq!(clean_avatar("data:image/png;base64,ab\"c"), "");
     }
 
     #[test]

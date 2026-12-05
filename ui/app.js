@@ -80,6 +80,7 @@ const guard = (fn) => async (...a) => {
 // ---------------------------------------------------------------- state
 const player = new Player();
 const group = new Group(player, (t, opts) => resolveForMe(t, opts));
+group.getAvatar = () => state.settings?.groupAvatar || '';
 const inApp = new InAppSpotify();
 player.inApp = inApp;
 const state = {
@@ -813,6 +814,65 @@ async function fillSpotifyUsage() {
     'Spotify gives apps like Tempo a daily allowance it doesn’t publish, shared by all the developer apps on your Spotify account; using it up locks Tempo out for about a day.';
 }
 
+// ---------------------------------------------------------------- profile picture
+// Shown beside your name in Listen together. Tempo shrinks the picture you choose to a 96 × 96
+// JPEG (a few KB) before it's saved or sent anywhere.
+const AVATAR_PX = 96;
+function avatarHtml(name, avatar, cls = '') {
+  return avatar
+    ? `<span class="g-avatar has-pic ${cls}" style="background-image:${cssUrl(avatar)}" aria-hidden="true"></span>`
+    : `<span class="g-avatar ${cls}" aria-hidden="true">${esc((name || '?').trim()[0]?.toUpperCase() || '?')}</span>`;
+}
+function avatarPicker() {
+  const s = state.settings;
+  return `<div class="av-pick">${avatarHtml(s.groupName, s.groupAvatar, 'big')}
+    <button class="btn" data-avatar="choose">${s.groupAvatar ? 'Change picture' : 'Choose a picture'}</button>
+    ${s.groupAvatar ? '<button class="btn" data-avatar="remove">Remove</button>' : ''}</div>`;
+}
+/** Center-crops and shrinks an image file to a small square JPEG data: URL. */
+function shrinkPicture(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const side = Math.min(img.naturalWidth, img.naturalHeight);
+      const c = document.createElement('canvas');
+      c.width = c.height = AVATAR_PX;
+      const g = c.getContext('2d');
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, AVATAR_PX, AVATAR_PX);
+      URL.revokeObjectURL(url);
+      let q = 0.86;
+      let out = c.toDataURL('image/jpeg', q);
+      while (out.length > 14000 && q > 0.4) out = c.toDataURL('image/jpeg', (q -= 0.12));
+      out.length > 14000 ? reject(new Error('That picture is too detailed to use. Try another.')) : resolve(out);
+    };
+    img.onerror = () => (URL.revokeObjectURL(url), reject(new Error("That file isn't a picture Tempo can open.")));
+    img.src = url;
+  });
+}
+async function setAvatar(avatar) {
+  await saveSettings({ groupAvatar: avatar });
+  if (group.active) group.setAvatar(avatar);
+  document.querySelectorAll('.av-pick').forEach((el) => (el.outerHTML = avatarPicker()));
+}
+document.addEventListener('click', guard(async (e) => {
+  const b = e.target.closest('[data-avatar]');
+  if (!b) return;
+  if (b.dataset.avatar === 'remove') return setAvatar('');
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/png,image/jpeg,image/webp,image/gif,image/bmp';
+  input.onchange = guard(async () => {
+    const f = input.files?.[0];
+    if (!f) return;
+    if (f.size > 25 * 1024 * 1024) throw new Error('That picture is too large (over 25 MB).');
+    await setAvatar(await shrinkPicture(f));
+    toast('Picture saved', { ms: 1600 });
+  });
+  input.click();
+}));
+
 function renderSettings() {
   ++state.viewToken;
   const s = state.settings;
@@ -894,6 +954,7 @@ function renderSettings() {
       <h3><span class="dot" style="background:var(--accent)"></span>Listen together</h3>
       <p>Start a session from the ${I.users} button in the player bar and send the link to friends. Everyone hears the same thing at the same moment on their own accounts. A <b>relay server</b> passes the sync messages between you; deploy the free one in this repo (see the README) and paste its address here. Without one, Tempo can host the session itself for people on your network.</p>
       <div class="field"><label>Your name in sessions</label><input type="text" id="g-set-name" value="${esc(s.groupName)}" placeholder="e.g. Ben" /></div>
+      <div class="field"><label>Your picture</label>${avatarPicker()}</div>
       <div class="field"><label>Relay server</label><input type="text" id="g-set-relay" value="${esc(s.relayUrl)}" placeholder="https://tempo-relay.onrender.com" spellcheck="false" /></div>
     </div>
 
@@ -3117,7 +3178,7 @@ function memberList() {
   if (!group.members.length) return '';
   return `<div class="q-label">In this session · ${group.members.length}</div>
     <div class="g-members">${group.members
-      .map((m) => `<div class="g-member"><span class="g-avatar">${esc((m.name || '?')[0].toUpperCase())}</span><span>${esc(m.name)}${m.id === group.clientId ? ' <small>(you)</small>' : ''}</span>${m.role === 'host' ? '<span class="badge hq">Host</span>' : ''}</div>`)
+      .map((m) => `<div class="g-member">${avatarHtml(m.name, m.avatar)}<span>${esc(m.name)}${m.id === group.clientId ? ' <small>(you)</small>' : ''}</span>${m.role === 'host' ? '<span class="badge hq">Host</span>' : ''}</div>`)
       .join('')}</div>`;
 }
 
@@ -3135,6 +3196,7 @@ function renderGroup() {
         <p class="g-note">Friends open your link and hear what you play, in sync, on their own accounts. You stay in control; they can add songs to your queue.</p>
         <label class="g-label">Your name</label>
         <input class="g-input" id="g-name" value="${esc(s.groupName)}" placeholder="e.g. Ben" />
+        ${avatarPicker()}
         <label class="g-label">Connect through</label>
         <label class="g-radio"><input type="radio" name="g-where" value="relay" ${where === 'relay' ? 'checked' : ''}/> <span>Relay server<small>Works anywhere. Deploy the free one from the README.</small></span></label>
         <input class="g-input" id="g-relay" value="${esc(s.relayUrl)}" placeholder="https://tempo-relay.onrender.com" spellcheck="false" />
