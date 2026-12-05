@@ -620,9 +620,10 @@ html.tb-maximized .tb-btn .tb-restore { display: block; }
    what's playing fills the window (.glass-bg, faded over when the track changes), and the
    sidebar, the side panels, the player and cards float over it as rounded panes of frosted glass
    with a bright rim. The player floats over the bottom of the page, so lists scroll on under it.
-   Only the window's inside is glass: the desktop doesn't show through. */
+   Only the window's inside is glass: the desktop doesn't show through. Two versions: dark
+   ("liquid-glass") and light ("liquid-glass-light"); the light one only changes colours. */
 .glass-bg { display: none; }
-html[data-theme="liquid-glass"] {
+html[data-theme^="liquid-glass"] {
   color-scheme: dark;
   --bg: #10121a;            /* solid: it's also the text colour on white buttons */
   --bg-2: #161925;          /* also the system title bar's colour */
@@ -643,88 +644,148 @@ html[data-theme="liquid-glass"] {
   --glass-blur: blur(30px) saturate(150%);
   /* The rim: a bright top edge, a faint outline and a soft glow at the bottom edge. */
   --glass-rim: inset 0 1px 0 rgba(255, 255, 255, .3), inset 0 0 0 1px rgba(255, 255, 255, .1), inset 0 -1px 1px rgba(255, 255, 255, .06);
+  --glass-shadow: 0 12px 40px rgba(0, 0, 0, .28);
+  --glass-float-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+  --glass-base: #0b0d14;                 /* behind everything */
+  --glass-art: blur(70px) saturate(1.45) brightness(.52);
+  --glass-veil: linear-gradient(180deg, rgba(8, 10, 16, .28), rgba(8, 10, 16, .5));
+  --glass-dim: rgba(6, 8, 14, .35);      /* behind dialogs */
+  --glass-bar: rgba(16, 18, 26, .38);    /* the list's column header */
+  --glass-bar-top: rgba(16, 18, 26, .25);
+  --glass-hover: rgba(255, 255, 255, .2);
+  --glass-field: rgba(0, 0, 0, .24);
+  --glass-field-edge: rgba(255, 255, 255, .1);
+  --glass-field-shade: inset 0 1px 2px rgba(0, 0, 0, .25);
+  --glass-active: rgba(255, 255, 255, .16);
+  --glass-row-hover: rgba(255, 255, 255, .08);
+  --glass-primary: linear-gradient(180deg, #7cc0ff, #3d97f5);
+  --glass-primary-ink: #04101d;
+  --glass-solid: #1b1e2a;                /* panes when the system asks for less transparency */
 }
-html[data-theme="liquid-glass"], html[data-theme="liquid-glass"] body { background: #0b0d14; }
+html[data-theme="liquid-glass-light"] {
+  color-scheme: light;
+  --bg: #f5f7fb;            /* solid: it's also the text colour on dark buttons */
+  --bg-2: #e9edf4;          /* also the system title bar's colour */
+  --panel: #ffffff73;
+  --panel-2: #ffffffb3;
+  --line: #0000001a;
+  --text: #1d1d1f;
+  --muted: #3c3c43c4;
+  --faint: #3c3c4385;
+  --accent: #0a6ff0;
+  --accent-ink: #ffffff;
+  --spotify: #17a34a;
+  --soundcloud: #e0701f;
+  --local: #4a5468;
+  --danger: #d64545;
+  --track: #0000002e;
+  --track-hover: #00000047;
+  --shadow: rgba(30, 40, 70, .18);
+  --glass: linear-gradient(180deg, rgba(255, 255, 255, .62), rgba(255, 255, 255, .42));
+  --glass-thick: linear-gradient(180deg, rgba(252, 252, 254, .9), rgba(244, 246, 250, .92));
+  --glass-blur: blur(30px) saturate(170%);
+  --glass-rim: inset 0 1px 0 rgba(255, 255, 255, .95), inset 0 0 0 1px rgba(255, 255, 255, .55), inset 0 -1px 1px rgba(255, 255, 255, .3);
+  --glass-shadow: 0 12px 40px rgba(30, 40, 70, .12);
+  --glass-float-shadow: 0 24px 60px rgba(30, 40, 70, .22);
+  --glass-base: #eef1f6;
+  --glass-art: blur(70px) saturate(1.3) brightness(1.12);
+  --glass-veil: linear-gradient(180deg, rgba(255, 255, 255, .38), rgba(255, 255, 255, .55));
+  --glass-dim: rgba(240, 243, 248, .4);
+  --glass-bar: rgba(255, 255, 255, .5);
+  --glass-bar-top: rgba(255, 255, 255, .35);
+  --glass-hover: rgba(255, 255, 255, .8);
+  --glass-field: rgba(255, 255, 255, .55);
+  --glass-field-edge: rgba(0, 0, 0, .08);
+  --glass-field-shade: inset 0 1px 2px rgba(0, 0, 0, .06);
+  --glass-active: rgba(255, 255, 255, .75);
+  --glass-row-hover: rgba(255, 255, 255, .5);
+  --glass-primary: linear-gradient(180deg, #3b9cff, #0a6ff0);
+  --glass-primary-ink: #ffffff;
+  --glass-solid: #f4f6fa;
+}
+html[data-theme^="liquid-glass"], html[data-theme^="liquid-glass"] body { background: var(--glass-base); }
 
 /* The backdrop: two layers of artwork so a new track fades in over the last one. With nothing
    playing, soft colours like a macOS wallpaper. */
-html[data-theme="liquid-glass"] .glass-bg {
+html[data-theme^="liquid-glass"] .glass-bg {
   display: block; position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
   background:
-    radial-gradient(60% 70% at 15% 20%, #3a4fd8 0%, transparent 70%),
-    radial-gradient(55% 60% at 85% 30%, #a23fc2 0%, transparent 70%),
-    radial-gradient(70% 70% at 60% 100%, #148f9e 0%, transparent 70%),
-    #0b0d14;
+    radial-gradient(60% 70% at 15% 20%, var(--blob-1) 0%, transparent 70%),
+    radial-gradient(55% 60% at 85% 30%, var(--blob-2) 0%, transparent 70%),
+    radial-gradient(70% 70% at 60% 100%, var(--blob-3) 0%, transparent 70%),
+    var(--glass-base);
 }
+html[data-theme="liquid-glass"] .glass-bg { --blob-1: #3a4fd8; --blob-2: #a23fc2; --blob-3: #148f9e; }
+html[data-theme="liquid-glass-light"] .glass-bg { --blob-1: #9fb2ff; --blob-2: #f3a7d8; --blob-3: #8fe0d6; }
 .glass-bg i { position: absolute; inset: -15%; background: center/cover no-repeat; opacity: 0; transition: opacity .9s ease;
-  filter: blur(70px) saturate(1.45) brightness(.52); transform: scale(1.1); }
+  filter: var(--glass-art); transform: scale(1.1); }
 .glass-bg i.on { opacity: 1; }
-.glass-bg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(8, 10, 16, .28), rgba(8, 10, 16, .5)); }
-html[data-theme="liquid-glass"] #app { position: relative; z-index: 1; padding: 8px; gap: 8px; grid-template-rows: 1fr; grid-template-areas: "side main queue"; }
+.glass-bg::after { content: ""; position: absolute; inset: 0; background: var(--glass-veil); }
+html[data-theme^="liquid-glass"] #app { position: relative; z-index: 1; padding: 8px; gap: 8px; grid-template-rows: 1fr; grid-template-areas: "side main queue"; }
 
 /* The panes. The sidebar's glass starts at the search box, with the Tempo logo above it on the
    backdrop, and the side panels start at the same height, clear of the window buttons.
    --sb-pad = the sidebar's top padding for each kind of title bar (as set further up). */
-html[data-theme="liquid-glass"] { --sb-pad: 18px; --glass-top: calc(var(--sb-pad) + 32px); }
-html[data-theme="liquid-glass"].tb-frameless { --sb-pad: 8px; }
-html[data-theme="liquid-glass"].tb-mac { --sb-pad: calc(40px / var(--zoom, 1)); }
-html[data-theme="liquid-glass"] :is(.side-panel, .player, .card),
-html[data-theme="liquid-glass"] .sidebar::before {
-  background: var(--glass); border: 0; box-shadow: var(--glass-rim), 0 12px 40px rgba(0, 0, 0, .28);
+html[data-theme^="liquid-glass"] { --sb-pad: 18px; --glass-top: calc(var(--sb-pad) + 32px); }
+html[data-theme^="liquid-glass"].tb-frameless { --sb-pad: 8px; }
+html[data-theme^="liquid-glass"].tb-mac { --sb-pad: calc(40px / var(--zoom, 1)); }
+html[data-theme^="liquid-glass"] :is(.side-panel, .player, .card),
+html[data-theme^="liquid-glass"] .sidebar::before {
+  background: var(--glass); border: 0; box-shadow: var(--glass-rim), var(--glass-shadow);
   backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
 }
-html[data-theme="liquid-glass"] :is(.sidebar, .side-panel) { margin-bottom: 84px; }
-html[data-theme="liquid-glass"] .sidebar { position: relative; z-index: 0; background: none; border: 0; padding-top: var(--sb-pad); }
-html[data-theme="liquid-glass"] .sidebar::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; top: var(--glass-top); border-radius: 20px; z-index: -1; }
-html[data-theme="liquid-glass"] .side-panel { border-radius: 20px; margin-top: var(--glass-top); padding-top: 0; }
-html[data-theme="liquid-glass"] .card { border-radius: 20px; }
-html[data-theme="liquid-glass"] .player { position: fixed; left: 8px; right: 8px; bottom: 8px; height: 76px; z-index: 30; border-radius: 26px; }
-html[data-theme="liquid-glass"] .content,
-html[data-theme="liquid-glass"] .content[class*="tint-"] { background: none; padding-bottom: 84px; }
+html[data-theme^="liquid-glass"] :is(.sidebar, .side-panel) { margin-bottom: 84px; }
+html[data-theme^="liquid-glass"] .sidebar { position: relative; z-index: 0; background: none; border: 0; padding-top: var(--sb-pad); }
+html[data-theme^="liquid-glass"] .sidebar::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; top: var(--glass-top); border-radius: 20px; z-index: -1; }
+html[data-theme^="liquid-glass"] .side-panel { border-radius: 20px; margin-top: var(--glass-top); padding-top: 0; }
+html[data-theme^="liquid-glass"] .card { border-radius: 20px; }
+html[data-theme^="liquid-glass"] .player { position: fixed; left: 8px; right: 8px; bottom: 8px; height: 76px; z-index: 30; border-radius: 26px; }
+html[data-theme^="liquid-glass"] .content,
+html[data-theme^="liquid-glass"] .content[class*="tint-"] { background: none; padding-bottom: 84px; }
 /* The panes' margins take some width, so the list gives a little of its own side padding back. */
-html[data-theme="liquid-glass"] .view-body { padding-left: 8px; padding-right: 8px; }
-html[data-theme="liquid-glass"] .np-art { border-radius: 12px; box-shadow: 0 4px 14px rgba(0, 0, 0, .35); }
-html[data-theme="liquid-glass"] .vh-art { border-radius: 18px; }
+html[data-theme^="liquid-glass"] .view-body { padding-left: 8px; padding-right: 8px; }
+html[data-theme^="liquid-glass"] .np-art { border-radius: 12px; box-shadow: 0 4px 14px rgba(0, 0, 0, .35); }
+html[data-theme^="liquid-glass"] .vh-art { border-radius: 18px; }
 
 /* Things that sit over the page are thicker glass, so text on them stays easy to read. */
-html[data-theme="liquid-glass"] :is(.popover, .menu, .modal, .toast, .update-pop) {
-  background: var(--glass-thick); border: 0; box-shadow: var(--glass-rim), 0 24px 60px rgba(0, 0, 0, .45);
+html[data-theme^="liquid-glass"] :is(.popover, .menu, .modal, .toast, .update-pop) {
+  background: var(--glass-thick); border: 0; box-shadow: var(--glass-rim), var(--glass-float-shadow);
   backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
 }
-html[data-theme="liquid-glass"] :is(.toast, .update-pop) { border-left: 3px solid var(--accent); }
-html[data-theme="liquid-glass"] .toast.error { border-left-color: var(--danger); }
-html[data-theme="liquid-glass"] :is(.modal, .menu, .popover) { border-radius: 20px; }
-html[data-theme="liquid-glass"] :is(.modal-backdrop, .drop-overlay) { background: rgba(6, 8, 14, .35); backdrop-filter: blur(8px); }
+html[data-theme^="liquid-glass"] :is(.toast, .update-pop) { border-left: 3px solid var(--accent); }
+html[data-theme^="liquid-glass"] .toast.error { border-left-color: var(--danger); }
+html[data-theme^="liquid-glass"] :is(.modal, .menu, .popover) { border-radius: 20px; }
+html[data-theme^="liquid-glass"] :is(.modal-backdrop, .drop-overlay) { background: var(--glass-dim); backdrop-filter: blur(8px); }
 
 /* Sticky bars over the list: see-through, blurring what scrolls under them. */
-html[data-theme="liquid-glass"] .thead { background: rgba(16, 18, 26, .38); backdrop-filter: blur(24px) saturate(160%); border-radius: 12px; border-bottom: 0; box-shadow: var(--glass-rim); }
-html[data-theme="liquid-glass"] .content::before { background: rgba(16, 18, 26, .25); backdrop-filter: blur(20px) saturate(160%); }
+html[data-theme^="liquid-glass"] .thead { background: var(--glass-bar); backdrop-filter: blur(24px) saturate(160%); border-radius: 12px; border-bottom: 0; box-shadow: var(--glass-rim); }
+html[data-theme^="liquid-glass"] .content::before { background: var(--glass-bar-top); backdrop-filter: blur(20px) saturate(160%); }
 
 /* Controls: glass pills, and fields of darker glass. */
-html[data-theme="liquid-glass"] .btn { background: var(--glass); border: 0; box-shadow: var(--glass-rim); backdrop-filter: blur(14px) saturate(160%); }
-html[data-theme="liquid-glass"] .btn:hover { background: rgba(255, 255, 255, .2); }
-html[data-theme="liquid-glass"] .btn.primary { background: linear-gradient(180deg, #7cc0ff, #3d97f5); color: #04101d;
+html[data-theme^="liquid-glass"] .btn { background: var(--glass); border: 0; box-shadow: var(--glass-rim); backdrop-filter: blur(14px) saturate(160%); }
+html[data-theme^="liquid-glass"] .btn:hover { background: var(--glass-hover); }
+html[data-theme^="liquid-glass"] .btn.primary { background: var(--glass-primary); color: var(--glass-primary-ink);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), 0 6px 18px rgba(61, 151, 245, .35); }
-html[data-theme="liquid-glass"] .btn:is(.spotify, .soundcloud) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45); }
-html[data-theme="liquid-glass"] .play-btn { box-shadow: inset 0 -2px 4px rgba(0, 0, 0, .12), 0 6px 18px rgba(0, 0, 0, .3); }
-html[data-theme="liquid-glass"] :is(.search-box, .filter, .field input[type=text], .field input[type=password], .copy, .modal-input, .g-input, .seg, .set-more code) {
-  background: rgba(0, 0, 0, .24); border-color: rgba(255, 255, 255, .1); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .25);
+html[data-theme^="liquid-glass"] .btn:is(.spotify, .soundcloud) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45); }
+html[data-theme^="liquid-glass"] .play-btn { box-shadow: inset 0 -2px 4px rgba(0, 0, 0, .12), 0 6px 18px rgba(0, 0, 0, .3); }
+html[data-theme^="liquid-glass"] :is(.search-box, .filter, .field input[type=text], .field input[type=password], .copy, .modal-input, .g-input, .seg, .set-more code) {
+  background: var(--glass-field); border-color: var(--glass-field-edge); box-shadow: var(--glass-field-shade);
 }
-html[data-theme="liquid-glass"] :is(.search-box, .filter) { border-radius: 999px; }
-html[data-theme="liquid-glass"] .nav-item { border-radius: 10px; }
-html[data-theme="liquid-glass"] .nav-item.active { background: rgba(255, 255, 255, .16); box-shadow: var(--glass-rim); }
+html[data-theme^="liquid-glass"] :is(.search-box, .filter) { border-radius: 999px; }
+html[data-theme^="liquid-glass"] .nav-item { border-radius: 10px; }
+html[data-theme^="liquid-glass"] .nav-item.active { background: var(--glass-active); box-shadow: var(--glass-rim); }
 /* The line above Settings moves to the bottom of the list, so Settings can be a rounded pill too. */
-html[data-theme="liquid-glass"] .nav { border-bottom: 1px solid var(--line); }
-html[data-theme="liquid-glass"] .settings-link { border-top: 0; border-radius: 10px; padding-top: 7px; }
-html[data-theme="liquid-glass"] .row { border-radius: 12px; }
-html[data-theme="liquid-glass"] .row:hover, html[data-theme="liquid-glass"] .q-item:hover { background: rgba(255, 255, 255, .08); }
-html[data-theme="liquid-glass"] .tb-btn:hover { background: rgba(255, 255, 255, .14); }
-html[data-theme="liquid-glass"] .tb-btn.close:hover { background: #e81123; }
+html[data-theme^="liquid-glass"] .nav { border-bottom: 1px solid var(--line); }
+html[data-theme^="liquid-glass"] .settings-link { border-top: 0; border-radius: 10px; padding-top: 7px; }
+html[data-theme^="liquid-glass"] .row { border-radius: 12px; }
+html[data-theme^="liquid-glass"] .row:hover, html[data-theme^="liquid-glass"] .q-item:hover { background: var(--glass-row-hover); }
+html[data-theme^="liquid-glass"] .tb-btn:hover { background: var(--glass-row-hover); }
+html[data-theme^="liquid-glass"] .tb-btn.close:hover { background: #e81123; }
 
 /* For people who've asked their system for less transparency: solid panes, no artwork. */
 @media (prefers-reduced-transparency: reduce) {
-  html[data-theme="liquid-glass"] .glass-bg i { display: none; }
-  html[data-theme="liquid-glass"] :is(.side-panel, .player, .card, .thead), html[data-theme="liquid-glass"] .sidebar::before { background: #1b1e2a; backdrop-filter: none; }
+  html[data-theme^="liquid-glass"] .glass-bg i { display: none; }
+  html[data-theme^="liquid-glass"] :is(.side-panel, .player, .card, .thead), html[data-theme^="liquid-glass"] .sidebar::before { background: var(--glass-solid); backdrop-filter: none; }
 }
 .sp-usage { margin-top: 10px; font-size: 12.5px; color: var(--faint); }
 .sp-usage:empty { display: none; }

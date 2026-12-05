@@ -65,7 +65,7 @@ pub struct Settings {
     pub radar_features: bool,
     /// Look for a new version of Tempo at launch and every few hours.
     pub auto_update_check: bool,
-    /// Colour theme: "ember-dark", "ember-light", "blossom-light", "blossom-dark" or "liquid-glass".
+    /// Colour theme: "ember-dark", "ember-light", "blossom-light", "blossom-dark", "liquid-glass" or "liquid-glass-light".
     pub theme: String,
     /// Use the system's title bar instead of Tempo's own (takes effect at the next launch).
     pub system_title_bar: bool,

@@ -765,7 +765,8 @@ const THEMES = [
   ['ember-light', 'Ember light', ['#fffcf2', '#e6dfd0', '#252422', '#eb5e28']],
   ['blossom-light', 'Blossom light', ['#ffffff', '#d8e2dc', '#ffcad4', '#c9677a']],
   ['blossom-dark', 'Blossom dark', ['#2a2226', '#45383e', '#d8e2dc', '#f4acb7']],
-  ['liquid-glass', 'Liquid Glass', ['#0b0d14', 'linear-gradient(135deg, #3a4fd8, #a23fc2)', '#ffffff', '#5eb0ff']]
+  ['liquid-glass', 'Liquid Glass dark', ['#0b0d14', 'linear-gradient(135deg, #3a4fd8, #a23fc2)', '#ffffff', '#5eb0ff']],
+  ['liquid-glass-light', 'Liquid Glass light', ['#eef1f6', 'linear-gradient(135deg, #9fb2ff, #f3a7d8)', '#1d1d1f', '#0a6ff0']]
 ];
 function applyTheme(id) {
   const t = THEMES.some(([x]) => x === id) ? id : 'ember-dark';
@@ -784,7 +785,7 @@ function applyTheme(id) {
 let glassArt;
 let glassFlip = false;
 function setGlassArt(url) {
-  if (document.documentElement.dataset.theme !== 'liquid-glass') return;
+  if (!document.documentElement.dataset.theme?.startsWith('liquid-glass')) return;
   url = url || null;
   if (url === glassArt) return;
   glassArt = url;

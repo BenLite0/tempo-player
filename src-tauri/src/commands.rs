@@ -100,7 +100,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
     } else {
         0.0
     };
-    if !["ember-dark", "ember-light", "blossom-light", "blossom-dark", "liquid-glass"].contains(&next.theme.as_str()) {
+    if !["ember-dark", "ember-light", "blossom-light", "blossom-dark", "liquid-glass", "liquid-glass-light"].contains(&next.theme.as_str()) {
         next.theme = "ember-dark".into();
     }
     next.ui_scale = clamp_scale(next.ui_scale);
