@@ -61,6 +61,8 @@ pub struct Settings {
     pub discord_hide_local: bool,
     /// Your total listening time, when hovering the Tempo logo.
     pub discord_listening_time: bool,
+    /// A "Listen along" button on your Discord status while you're in a Listen together session.
+    pub discord_join_button: bool,
     /// Release Radar also shows songs where the artists you follow are featured, and compilations.
     pub radar_features: bool,
     /// Look for a new version of Tempo at launch and every few hours.
@@ -110,6 +112,7 @@ impl Default for Settings {
             discord_skip_spotify: false,
             discord_hide_local: false,
             discord_listening_time: true,
+            discord_join_button: true,
             radar_features: false,
             auto_update_check: true,
             theme: "ember-dark".into(),

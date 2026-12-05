@@ -145,6 +145,8 @@ With the Discord desktop app running on the same computer, Tempo shows what you'
 
 **Settings → Discord** turns it off, chooses whether your status line shows the song's title or "Listening to Tempo", shows your total listening time when people hover the Tempo logo, leaves Spotify songs to Spotify's own status (turn this on if your Spotify account is connected to Discord, so they don't show twice), and can leave your own files out.
 
+While you're in a Listen together session, your status also has a **Listen along** button: friends click it on your Discord profile to open the session's invite page, which opens Tempo and joins (or offers the download). Anyone who can see your Discord status can use it. It needs a relay server, since links to a session on your own computer only work on your Wi-Fi, and Discord doesn't show you your own buttons. **Settings → Discord** turns it off.
+
 ## Release Radar
 
 **Discover → Release Radar** shows what the artists you follow have put out lately, and what's coming:
@@ -168,6 +170,8 @@ Every song in a list (search, artist pages, playlists, albums, mixes) has the sa
 - **Spotify:** if you connected Spotify before this version, reconnect once (Settings → Spotify → Disconnect, then Connect) so Tempo is allowed to save to your library. Tempo uses Spotify's current library endpoints (`/me/library`).
 - **SoundCloud:** needs you signed in to your own SoundCloud account (official sign-in or website mode). With only a friend's invite and no sign-in, there's no account to save to.
 - Your own files have no heart; they're already yours.
+
+With both Spotify and SoundCloud connected, **Your music → All likes** shows everything you've liked on both in one list, newest like first, with a song you've liked on both shown once. With SoundCloud's official sign-in, which doesn't say when you liked something, the two services take turns instead. Pages load from each service as you scroll, so it costs no more requests than opening both lists.
 
 ## History
 

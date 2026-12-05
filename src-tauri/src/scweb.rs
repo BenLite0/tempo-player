@@ -496,7 +496,21 @@ async fn paged(st: &AppState, first: String, cursor: Option<Value>) -> Result<Pa
 
 pub async fn likes(st: &AppState, cursor: Option<Value>) -> Result<Page, String> {
     let me = me_id(st).await?;
-    paged(st, format!("/users/{me}/track_likes?limit=50"), cursor).await
+    let url = cursor.as_ref().and_then(|c| c.as_str()).map(String::from).unwrap_or(format!("/users/{me}/track_likes?limit=50"));
+    let v = get(st, &url).await?;
+    let next = v["next_href"].as_str().map(|s| json!(s));
+    // Each like says when it was made (for All likes, which mixes in Spotify's by date).
+    let tracks = v["collection"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| {
+            let mut t = norm(&i["track"])?;
+            t.liked_at = i["created_at"].as_str().unwrap_or_default().to_string();
+            Some(t)
+        })
+        .collect();
+    Ok(Page { tracks, next })
 }
 
 pub async fn mine(st: &AppState, cursor: Option<Value>) -> Result<Page, String> {

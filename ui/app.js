@@ -125,6 +125,8 @@ function renderNav() {
     ? state.mixes.map((m) => navItem({ view: { type: 'mix', id: m.id, name: m.name }, icon: I.mix, label: m.name, count: m.count }))
     : [`<button class="nav-item connect" data-action="mix-new">New mix</button>`];
   const localItems = [
+    // Both services' likes in one list (only worth it with both connected).
+    ...(sp.connected && sc.connected ? [navItem({ view: { type: 'all-likes' }, icon: I.heart, label: 'All likes' })] : []),
     navItem({ view: { type: 'local' }, icon: I.disc, label: 'All tracks', count: state.local.length }),
     navItem({ view: { type: 'local-lossless' }, icon: I.wave, label: 'Lossless', count: state.local.filter((t) => t.lossless).length }),
     `<button class="nav-item" data-action="import">${I.upload}<span>Import files…</span></button>`
@@ -221,6 +223,66 @@ const VIEWS = {
           <p>To add its songs to a mix or the queue, make it yours: in the Spotify app, open the playlist, then <b>⋯ → Add to other playlist → New playlist</b>.<br>The copy appears here with all its songs.</p></div>`
       }
     : { kicker: 'Spotify playlist', title: v.name, art: v.artwork, tint: 'spotify', sub: 'Plays through Spotify Connect', load: (c) => api.spotify.playlist(v.id, c) },
+  // Spotify's Liked Songs and your SoundCloud likes together, newest like first, each song once.
+  // Pages come from each service as the list needs them, so it costs no more than opening both.
+  'all-likes': () => {
+    let src, shown, byIsrc, byTitle, turn;
+    const SOURCES = { sp: ['Spotify', (c) => api.spotify.saved(c)], sc: ['SoundCloud', (c) => api.soundcloud.likes(c)] };
+    const fill = async (k) => {
+      const s = src[k];
+      if (s.buf.length || s.done) return;
+      try {
+        const r = markLiked(await SOURCES[k][1](s.next));
+        s.buf.push(...r.tracks);
+        s.next = r.next;
+        s.done = !r.next || !r.tracks.length;
+      } catch (e) {
+        // One service failing (a Spotify lockout, say) leaves the other's likes.
+        s.done = true;
+        toast(`Couldn't load your ${SOURCES[k][0]} likes: ${e.message}`, { error: true });
+      }
+    };
+    const when = (t) => (t?.likedAt ? Date.parse(t.likedAt) : NaN);
+    // The same song liked on both: by ISRC, or a sure match among songs with the same title.
+    const twinOf = (t) => {
+      if (t.isrc && byIsrc.has(t.isrc)) return byIsrc.get(t.isrc);
+      return (byTitle.get(norm(t.title)) || []).find((x) => x.source !== t.source && sameRecording(x, t));
+    };
+    const remember = (t) => {
+      if (t.isrc) byIsrc.set(t.isrc, t);
+      const k = norm(t.title);
+      byTitle.set(k, [...(byTitle.get(k) || []), t]);
+    };
+    return {
+      kicker: 'Spotify + SoundCloud', title: 'All likes', icon: I.heart, sub: 'Everything you’ve liked on both, newest first',
+      load: async (cursor) => {
+        if (!cursor) {
+          src = { sp: { buf: [], next: null, done: false }, sc: { buf: [], next: null, done: false } };
+          shown = 0; byIsrc = new Map(); byTitle = new Map(); turn = 0;
+        }
+        const out = [];
+        while (out.length < 50) {
+          await Promise.all([fill('sp'), fill('sc')]);
+          const a = src.sp.buf[0], b = src.sc.buf[0];
+          if (!a && !b) break;
+          let k = a ? 'sp' : 'sc';
+          if (a && b) {
+            const ta = when(a), tb = when(b);
+            // SoundCloud's official API doesn't say when you liked something: take turns then.
+            k = Number.isNaN(ta) || Number.isNaN(tb) ? (turn++ % 2 ? 'sc' : 'sp') : ta >= tb ? 'sp' : 'sc';
+          }
+          const t = src[k].buf.shift();
+          const twin = twinOf(t);
+          if (twin && twin.source !== t.source) continue;
+          remember(t);
+          out.push(t);
+          shown++;
+        }
+        const more = src.sp.buf.length || src.sc.buf.length || !src.sp.done || !src.sc.done;
+        return { tracks: out, next: more ? (cursor || 0) + 1 : null };
+      }
+    };
+  },
   'sc-likes': () => ({ kicker: 'SoundCloud', title: 'Likes', icon: I.heart, tint: 'soundcloud', sub: 'Originals are used when the artist allows downloads', load: (c) => api.soundcloud.likes(c).then(markLiked) }),
   'sc-mine': () => ({ kicker: 'SoundCloud', title: 'My uploads', icon: I.upload, tint: 'soundcloud', load: (c) => api.soundcloud.mine(c) }),
   'sc-pl': (v) => ({ kicker: 'SoundCloud playlist', title: v.name, art: v.artwork, tint: 'soundcloud', load: (c) => api.soundcloud.playlist(v.id, c) }),
@@ -962,6 +1024,8 @@ function renderSettings() {
       <div class="seg" role="radiogroup" aria-label="Discord status line">${[['song', 'The song’s title'], ['app', '“Listening to Tempo”']]
         .map(([v, l]) => `<label><input type="radio" name="dc-line" value="${v}" ${(s.discordStatusLine || 'song') === v ? 'checked' : ''}/><span>${l}</span></label>`).join('')}</div>
       <label class="toggle" style="margin-top:14px"><input type="checkbox" id="dc-time" ${s.discordListeningTime !== false ? 'checked' : ''}/> Show my total listening time when people hover the Tempo logo</label>
+      <label class="toggle" style="margin-top:10px"><input type="checkbox" id="dc-join" ${s.discordJoinButton !== false ? 'checked' : ''}/> Add a “Listen along” button while I'm in a Listen together session</label>
+      <p>Friends click it on your Discord profile to join your session in Tempo (or to download Tempo first). Anyone who can see your Discord status can use it. It needs a relay server (links to this computer only work on your Wi-Fi), and Discord doesn't show you your own buttons.</p>
       <label class="toggle" style="margin-top:10px"><input type="checkbox" id="dc-skip-sp" ${s.discordSkipSpotify ? 'checked' : ''}/> Leave Spotify songs to Spotify's own status</label>
       <p>Turn this on if your Spotify account is connected to Discord, so Spotify songs don't show up twice.</p>
       <label class="toggle"><input type="checkbox" id="dc-hide-local" ${s.discordHideLocal ? 'checked' : ''}/> Don't show my own files</label>
@@ -1124,7 +1188,7 @@ $('#view-body').addEventListener('change', guard(async (e) => {
   if (id === 'sc-orig') await saveSettings({ preferSoundcloudOriginals: e.target.checked });
   if (id === 'bitperfect') await saveSettings({ bitPerfect: e.target.checked });
   if (id === 'same-fallback') await saveSettings({ sameSongFallback: e.target.checked });
-  const dc = { 'dc-on': 'discordStatus', 'dc-time': 'discordListeningTime', 'dc-skip-sp': 'discordSkipSpotify', 'dc-hide-local': 'discordHideLocal' }[id];
+  const dc = { 'dc-on': 'discordStatus', 'dc-time': 'discordListeningTime', 'dc-join': 'discordJoinButton', 'dc-skip-sp': 'discordSkipSpotify', 'dc-hide-local': 'discordHideLocal' }[id];
   if (dc) {
     await saveSettings({ [dc]: e.target.checked });
     updateDiscord();
@@ -3813,7 +3877,11 @@ function discordActivity() {
     largeText: art ? t.album || `On ${where}` : listened || 'Tempo',
     smallImage: art ? 'tempo' : undefined,
     smallText: art ? [`Playing from ${where}`, listened].filter(Boolean).join(' · ') : undefined,
-    buttons: link ? [{ label: `Open on ${where}`, url: link }] : []
+    buttons: [
+      // In a Listen together session: the session's invite page, which opens it in Tempo.
+      s.discordJoinButton !== false && group.active && /^https:\/\//.test(group.inviteLink) ? { label: 'Listen along', url: group.inviteLink } : null,
+      link ? { label: `Open on ${where}`, url: link } : null
+    ].filter(Boolean)
   };
 }
 
@@ -3830,6 +3898,7 @@ function updateDiscord() {
   }, 400);
 }
 for (const ev of ['state', 'seeked']) player.addEventListener(ev, updateDiscord);
+group.addEventListener('change', updateDiscord); // joining or leaving a session adds or removes Listen along
 player.addEventListener('track', () => refreshListened().then(updateDiscord));
 refreshListened();
 

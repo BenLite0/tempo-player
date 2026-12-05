@@ -70,6 +70,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "discordSkipSpotify",
         "discordHideLocal",
         "discordListeningTime",
+        "discordJoinButton",
         "radarFeatures",
         "autoUpdateCheck",
         "theme",

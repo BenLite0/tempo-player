@@ -51,6 +51,9 @@ pub struct Track {
     /// The credited artist from the release metadata, when it differs from the uploader's name.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pub_artist: String,
+    /// When you liked it (ISO 8601), in your likes when SoundCloud says; empty elsewhere.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub liked_at: String,
 }
 
 #[derive(Serialize)]
@@ -654,6 +657,7 @@ pub(crate) fn norm_track(t: &Value) -> Option<Track> {
         plays: t["playback_count"].as_u64(),
         isrc: isrc_of(t["publisher_metadata"]["isrc"].as_str().or(t["isrc"].as_str())),
         pub_artist: t["publisher_metadata"]["artist"].as_str().unwrap_or_default().trim().chars().take(120).collect(),
+        liked_at: String::new(),
     })
 }
 

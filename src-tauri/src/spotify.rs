@@ -36,6 +36,9 @@ pub struct Track {
     /// The recording's ISRC, for finding the same song on SoundCloud.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub isrc: String,
+    /// When you liked it (ISO 8601), in your liked songs; empty elsewhere.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub liked_at: String,
 }
 
 #[derive(Serialize)]
@@ -269,6 +272,7 @@ fn norm_track_in(t: &Value, album: Option<&Value>) -> Option<Track> {
             .collect(),
         album_id: al["id"].as_str().unwrap_or_default().to_string(),
         isrc: crate::soundcloud::isrc_of(t["external_ids"]["isrc"].as_str()),
+        liked_at: String::new(),
     })
 }
 
@@ -797,7 +801,16 @@ pub async fn saved(st: &AppState, cursor: Option<Value>) -> Result<Page<Track>, 
         api(st, reqwest::Method::GET, "/me/tracks", &[("limit", "50".into()), ("offset", offset.to_string())], None)
             .await?;
     Ok(Page {
-        tracks: v["items"].as_array().into_iter().flatten().filter_map(|i| norm_track(&i["track"])).collect(),
+        tracks: v["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| {
+                let mut t = norm_track(&i["track"])?;
+                t.liked_at = i["added_at"].as_str().unwrap_or_default().to_string();
+                Some(t)
+            })
+            .collect(),
         next: (!v["next"].is_null()).then(|| json!(offset + count(&v["items"]))),
     })
 }
