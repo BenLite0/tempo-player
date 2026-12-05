@@ -830,27 +830,44 @@ function avatarPicker() {
     <button class="btn" data-avatar="choose">${s.groupAvatar ? 'Change picture' : 'Choose a picture'}</button>
     ${s.groupAvatar ? '<button class="btn" data-avatar="remove">Remove</button>' : ''}</div>`;
 }
-/** Center-crops and shrinks an image file to a small square JPEG data: URL. */
-function shrinkPicture(file) {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const side = Math.min(img.naturalWidth, img.naturalHeight);
-      const c = document.createElement('canvas');
-      c.width = c.height = AVATAR_PX;
-      const g = c.getContext('2d');
-      g.imageSmoothingQuality = 'high';
-      g.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, AVATAR_PX, AVATAR_PX);
-      URL.revokeObjectURL(url);
-      let q = 0.86;
-      let out = c.toDataURL('image/jpeg', q);
-      while (out.length > 14000 && q > 0.4) out = c.toDataURL('image/jpeg', (q -= 0.12));
-      out.length > 14000 ? reject(new Error('That picture is too detailed to use. Try another.')) : resolve(out);
-    };
-    img.onerror = () => (URL.revokeObjectURL(url), reject(new Error("That file isn't a picture Tempo can open.")));
+/** Opens a picture file. Not through a blob: URL, which Tempo's content security policy refuses
+ * for images: decoded directly where the webview can (createImageBitmap), else as a data: URL. */
+async function openPicture(file) {
+  try {
+    return await createImageBitmap(file);
+  } catch { /* not supported here, or not a picture: try the other way */ }
+  const url = await new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+  const img = new Image();
+  await new Promise((resolve, reject) => {
+    img.onload = resolve;
+    img.onerror = () => reject(new Error("That file isn't a picture Tempo can open."));
     img.src = url;
   });
+  return img;
+}
+/** Center-crops and shrinks an image file to a small square JPEG data: URL. */
+async function shrinkPicture(file) {
+  const pic = await openPicture(file);
+  const w = pic.naturalWidth || pic.width;
+  const h = pic.naturalHeight || pic.height;
+  if (!w || !h) throw new Error("That file isn't a picture Tempo can open.");
+  const side = Math.min(w, h);
+  const c = document.createElement('canvas');
+  c.width = c.height = AVATAR_PX;
+  const g = c.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(pic, (w - side) / 2, (h - side) / 2, side, side, 0, 0, AVATAR_PX, AVATAR_PX);
+  pic.close?.();
+  let q = 0.86;
+  let out = c.toDataURL('image/jpeg', q);
+  while (out.length > 14000 && q > 0.4) out = c.toDataURL('image/jpeg', (q -= 0.12));
+  if (out.length > 14000) throw new Error('That picture is too detailed to use. Try another.');
+  return out;
 }
 async function setAvatar(avatar) {
   await saveSettings({ groupAvatar: avatar });
