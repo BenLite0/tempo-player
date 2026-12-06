@@ -102,6 +102,17 @@ export class InAppSpotify extends EventTarget {
     });
   }
 
+  /**
+   * What the in-app player is playing, read from the player itself, so it costs no request to
+   * Spotify. Shaped like api.spotify.state(); null when it has nothing to say.
+   */
+  async state() {
+    const s = await this.player?.getCurrentState().catch(() => null);
+    const cur = s?.track_window?.current_track;
+    if (!cur) return null;
+    return { uri: cur.linked_from?.uri || cur.uri, progressMs: s.position, durationMs: s.duration || cur.duration_ms, isPlaying: !s.paused };
+  }
+
   setVolume(v) {
     this.player?.setVolume(Math.max(0, Math.min(1, v))).catch?.(() => {});
   }

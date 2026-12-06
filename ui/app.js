@@ -1404,6 +1404,8 @@ let seeking = false;
 const setRange = (el, v, max) => el.style.setProperty('--p', `${max ? (v / max) * 100 : 0}%`);
 
 playBtn.onclick = () => player.toggle();
+// A paused Spotify song isn't watched forever (each look costs a request): look again when you come back.
+window.addEventListener('focus', () => player.spotifyWake());
 
 // ---------------------------------------------------------------- media keys
 // Tempo is registered with the system's media controls (Windows' volume pop-up and media keys,

@@ -529,8 +529,12 @@ export class Player extends EventTarget {
     this._spTimer = setTimeout(async () => {
       const sp = this._sp;
       if (!sp || this.mode !== 'spotify') return;
+      this._spLastPoll = Date.now();
       try {
-        const st = await api.spotify.state();
+        // Playing inside Tempo, the player itself says what it's doing, for free. Otherwise each
+        // look is a request to Spotify, which counts against its small daily allowance.
+        let st = this._inAppActive() && !sp.context ? await this.inApp.state() : undefined;
+        if (st == null) st = await api.spotify.state();
         if (sp !== this._sp) return;
         if (sp.context) {
           this._onContextState(sp, st);
@@ -551,21 +555,45 @@ export class Player extends EventTarget {
         }
       } catch (e) {
         console.warn('spotify poll', e);
-        if (/too many requests/i.test(e?.message || '')) return this._spPoll(30_000);
+        if (/too many requests|daily allowance/i.test(e?.message || '')) return this._spPoll(60_000);
       }
-      this._spPoll(this._spPollDelay());
+      const next = this._spPollDelay(sp);
+      if (next != null) this._spPoll(next);
     }, delay);
   }
 
   /**
-   * How long until the next look at Spotify's playback state. Spotify limits how many requests an
-   * app may make (and in development mode the limit is low), so Tempo keeps time itself and checks
-   * in every 8 s, then every second as the song nears its end to catch the switch on time.
+   * How long until the next look at Spotify's playback state (null = stop looking for now).
+   *
+   * Each look through the Spotify app is a request, and Spotify gives apps like Tempo a small daily
+   * allowance; looking every few seconds used it up in an evening. So Tempo keeps time itself and
+   * looks only when it matters: soon after starting (did it start?), every 2 minutes while playing
+   * (in case you paused or skipped in the Spotify app), and just as the song should end, to move
+   * on. While paused it looks less and less often and stops after 5 minutes; pressing play, or
+   * coming back to Tempo's window, starts it again. Inside Tempo looking is free, so it looks often.
    */
-  _spPollDelay() {
-    if (!this.playing) return 10_000;
+  _spPollDelay(sp) {
+    if (!sp.saw) return 1500;
+    const free = this._inAppActive() && !sp.context;
+    if (!this.playing) {
+      if (free) return 3000;
+      sp.pausedAt ||= Date.now();
+      const idle = Date.now() - sp.pausedAt;
+      return idle > 5 * 60_000 ? null : Math.min(60_000, 10_000 * 2 ** Math.floor(idle / 60_000));
+    }
+    sp.pausedAt = 0;
     const left = this.duration ? this.duration - this.livePosition() : Infinity;
-    return left > 12 ? 8000 : 1000;
+    if (free) return left > 12 ? 4000 : 1000;
+    if (left > 125) return 120_000;
+    if (left > 3) return (left - 2) * 1000;
+    return 1000;
+  }
+
+  /** Tempo's window came back: if a Spotify song sits paused and Tempo stopped looking, look once. */
+  spotifyWake() {
+    if (this.mode !== 'spotify' || !this._sp || this.playing) return;
+    if (Date.now() - (this._spLastPoll || 0) < 20_000) return;
+    this._spPoll(300); // one look; if it's still paused, Tempo rests again (it's been paused a while)
   }
 
   _stopSpotify(pause) {
