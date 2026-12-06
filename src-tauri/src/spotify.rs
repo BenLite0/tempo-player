@@ -756,6 +756,16 @@ pub async fn is_liked(st: &AppState, id: &str) -> Result<bool, String> {
     Ok(v.as_array().and_then(|a| a.first()).and_then(Value::as_bool).unwrap_or(false))
 }
 
+/// Whether each of several tracks (up to 40) is in Liked Songs: one request for all of them.
+pub async fn liked_many(st: &AppState, ids: &[String]) -> Result<Vec<bool>, String> {
+    let uris = ids.iter().take(40).map(|id| track_uri(id)).collect::<Result<Vec<_>, _>>()?;
+    if uris.is_empty() {
+        return Ok(Vec::new());
+    }
+    let v = api(st, reqwest::Method::GET, "/me/library/contains", &[("uris", uris.join(","))], None).await?;
+    Ok(v.as_array().map(|a| a.iter().map(|x| x.as_bool().unwrap_or(false)).collect()).unwrap_or_default())
+}
+
 /// Adds a track to (or removes it from) Liked Songs.
 pub async fn set_liked(st: &AppState, id: &str, liked: bool) -> Result<(), String> {
     let uri = track_uri(id)?;

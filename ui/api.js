@@ -43,6 +43,7 @@ export const api = {
 
   spotify: {
     usage: () => invoke('sp_usage'),
+    likedMany: (ids) => invoke('sp_liked_many', { ids }),
     status: () => invoke('sp_status'),
     login: () => invoke('sp_login'),
     logout: () => invoke('sp_logout'),

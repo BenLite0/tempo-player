@@ -422,9 +422,10 @@ export class Player extends EventTarget {
   }
 
   async _spotifyDevice() {
-    // Asking Spotify for the device list before every song adds up; reuse the answer for a minute.
+    // Asking Spotify for the device list before every song adds up; reuse the answer for half an
+    // hour (it's dropped at once if playing on that device fails, and looked up again).
     const c = this._devCache;
-    if (c && Date.now() - c.at < 60_000 && c.mode === this.spotifyMode && c.pref === this.spotifyDeviceId) return c.dev;
+    if (c && Date.now() - c.at < 30 * 60_000 && c.mode === this.spotifyMode && c.pref === this.spotifyDeviceId) return c.dev;
     const dev = await this._findSpotifyDevice();
     this._devCache = { dev, at: Date.now(), mode: this.spotifyMode, pref: this.spotifyDeviceId };
     return dev;

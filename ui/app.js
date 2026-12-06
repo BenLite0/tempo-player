@@ -2993,6 +2993,16 @@ async function refreshLike() {
   renderLike();
   if (!id || likeState.has(`${t.source}:${id}`)) return;
   if (t.source === 'spotify' && !state.sp.connected) return;
+  if (t.source === 'spotify') {
+    // One request for this song and the next Spotify songs in the queue whose state isn't known,
+    // rather than one per song as each starts (each counts against Spotify's daily allowance).
+    const ahead = [t, ...player.queue.slice(player.index + 1)]
+      .filter((x) => x?.source === 'spotify' && x.id && !likeState.has(`spotify:${x.id}`));
+    const ids = [...new Set(ahead.map((x) => x.id))].slice(0, 40);
+    const v = await api.spotify.likedMany(ids).catch(() => null);
+    if (Array.isArray(v)) ids.forEach((x, i) => typeof v[i] === 'boolean' && likeState.set(`spotify:${x}`, v[i]));
+    return paintLikes(t);
+  }
   const v = await api.likes.status(t.source, id).catch(() => null);
   if (typeof v === 'boolean') likeState.set(`${t.source}:${id}`, v);
   paintLikes(t);

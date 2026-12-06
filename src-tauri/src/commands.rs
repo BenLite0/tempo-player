@@ -857,6 +857,12 @@ pub async fn like_status(state: State<'_, AppState>, source: String, id: String)
         _ => Ok(None),
     }
 }
+/// Whether several Spotify songs are in Liked Songs, in one request (the player checks the queue
+/// ahead at once instead of a request per song).
+#[tauri::command]
+pub async fn sp_liked_many(state: State<'_, AppState>, ids: Vec<String>) -> R<Vec<bool>> {
+    spotify::liked_many(&state, &ids).await
+}
 #[tauri::command]
 pub async fn like_set(state: State<'_, AppState>, source: String, id: String, liked: bool) -> R<()> {
     match source.as_str() {
