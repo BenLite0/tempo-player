@@ -175,7 +175,7 @@ With both Spotify and SoundCloud connected, **Your music → All likes** shows e
 
 ## Opening an album from its cover
 
-Click a song's cover art in the player bar, the queue or History to open the album it's from: Spotify's album page, the album in your own music, or, for a SoundCloud song, the album of that name among its artist's albums. Covers that can do this light up when you point at them.
+Click a song's cover art in the player bar, the queue or History to open the album it's from: Spotify's album page, the album in your own music, or, for a SoundCloud song, the SoundCloud album it's on (remembered when you played it from that album; otherwise Tempo asks SoundCloud once). Covers that can do this light up when you point at them.
 
 ## History
 

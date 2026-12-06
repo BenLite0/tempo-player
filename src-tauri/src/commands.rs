@@ -344,6 +344,11 @@ pub async fn sc_related(state: State<'_, AppState>, urn: String) -> R<Vec<soundc
 pub async fn sc_artist(state: State<'_, AppState>, urn: String) -> R<Value> {
     soundcloud::artist(&state, &urn).await
 }
+/// The SoundCloud album a song is on, if any (an album card).
+#[tauri::command]
+pub async fn sc_album_of(state: State<'_, AppState>, urn: String, artist: String) -> R<Option<Value>> {
+    soundcloud::album_of(&state, &urn, &artist).await
+}
 #[tauri::command]
 pub async fn sc_artist_likes(state: State<'_, AppState>, urn: String, cursor: Option<Value>) -> R<soundcloud::Page> {
     soundcloud::artist_likes(&state, &urn, cursor).await

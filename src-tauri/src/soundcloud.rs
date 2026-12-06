@@ -731,6 +731,30 @@ pub(crate) fn playlist_card(p: &Value) -> Option<Value> {
     }))
 }
 
+/// The album a song is on (as an album card), when SoundCloud has one: looked for among its
+/// artist's albums, which come with their songs in one request.
+pub async fn album_of(st: &AppState, track: &str, artist: &str) -> Result<Option<Value>, String> {
+    check_urn(track)?;
+    check_urn(artist)?;
+    if crate::scweb::active(st) {
+        return crate::scweb::album_of(st, track, artist).await;
+    }
+    let lists = get(
+        st,
+        &format!("/users/{artist}/playlists"),
+        &[("limit", "50".into()), ("linked_partitioning", "true".into()), ("show_tracks", "true".into())],
+    )
+    .await?;
+    let has = |p: &Value| p["tracks"].as_array().into_iter().flatten().any(|t| urn_of(t) == track);
+    Ok(lists["collection"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| has(p))
+        .filter_map(playlist_card)
+        .find(|c| c["type"] == "album"))
+}
+
 /// An artist's page: profile, plus their albums and playlists.
 pub async fn artist(st: &AppState, urn: &str) -> Result<Value, String> {
     check_urn(urn)?;

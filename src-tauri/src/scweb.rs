@@ -641,6 +641,21 @@ pub async fn artist_reposts(st: &AppState, urn: &str, cursor: Option<Value>) -> 
     Ok(page_of(&v, next))
 }
 
+/// The album a song is on, as an album card: SoundCloud's own "In albums" list for the song, or
+/// else the artist's albums that include it.
+pub async fn album_of(st: &AppState, track: &str, artist: &str) -> Result<Option<Value>, String> {
+    let id = numeric_id(track)?;
+    if let Ok(v) = get(st, &format!("/tracks/{id}/albums?representation=mini&limit=5")).await {
+        if let Some(card) = v["collection"].as_array().into_iter().flatten().filter_map(crate::soundcloud::playlist_card).next() {
+            return Ok(Some(card));
+        }
+    }
+    let who = numeric_id(artist)?;
+    let v = get(st, &format!("/users/{who}/albums?limit=50")).await?;
+    let has = |p: &Value| p["tracks"].as_array().into_iter().flatten().any(|t| t["id"].as_u64() == Some(id));
+    Ok(v["collection"].as_array().into_iter().flatten().filter(|p| has(p)).filter_map(crate::soundcloud::playlist_card).next())
+}
+
 fn numeric_id(urn: &str) -> Result<u64, String> {
     urn.rsplit(':').next().and_then(|s| s.parse().ok()).ok_or_else(|| "Unknown SoundCloud track".to_string())
 }

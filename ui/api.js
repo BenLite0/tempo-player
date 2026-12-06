@@ -85,6 +85,7 @@ export const api = {
     related: (urn) => invoke('sc_related', { urn }),
     artistTracks: (urn, cursor) => invoke('sc_artist_tracks', { urn, cursor }),
     artistLikes: (urn, cursor) => invoke('sc_artist_likes', { urn, cursor }),
+    albumOf: (urn, artist) => invoke('sc_album_of', { urn, artist }),
     artistReposts: (urn, cursor) => invoke('sc_artist_reposts', { urn, cursor })
   },
 

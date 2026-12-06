@@ -285,7 +285,15 @@ const VIEWS = {
   },
   'sc-likes': () => ({ kicker: 'SoundCloud', title: 'Likes', icon: I.heart, tint: 'soundcloud', sub: 'Originals are used when the artist allows downloads', load: (c) => api.soundcloud.likes(c).then(markLiked) }),
   'sc-mine': () => ({ kicker: 'SoundCloud', title: 'My uploads', icon: I.upload, tint: 'soundcloud', load: (c) => api.soundcloud.mine(c) }),
-  'sc-pl': (v) => ({ kicker: 'SoundCloud playlist', title: v.name, art: v.artwork, tint: 'soundcloud', load: (c) => api.soundcloud.playlist(v.id, c) }),
+  'sc-pl': (v) => ({
+    kicker: v.kind === 'album' ? 'SoundCloud album' : 'SoundCloud playlist', title: v.name, art: v.artwork, tint: 'soundcloud',
+    load: async (c) => {
+      const r = await api.soundcloud.playlist(v.id, c);
+      // Songs from an album remember it, so their cover opens it again (SoundCloud songs don't say).
+      if (v.kind === 'album') for (const t of r.tracks) Object.assign(t, { album: t.album || v.name, scAlbum: { id: v.id, name: v.name, artwork: v.artwork } });
+      return r;
+    }
+  }),
   tag: (v) => (v.tab === 'albums' ? tagAlbumsView(v.name) : v.tab === 'songs' ? tagSongsView(v.name) : tagView(v.name)),
   genres: () => genresView(),
   radar: () => radarView(),
@@ -1523,7 +1531,7 @@ function renderNowPlaying() {
   const t = player.current;
   $('#np-art').style.backgroundImage = cssUrl(t?.artwork);
   $('#np-art').classList.toggle('art-link', hasAlbum(t));
-  $('#np-art').title = hasAlbum(t) ? `Open the album “${t.album}”` : '';
+  $('#np-art').title = hasAlbum(t) ? albumTip(t) : '';
   setGlassArt(t?.artwork);
   $('#np-title').textContent = t ? t.title : 'Nothing playing';
   $('#np-artist').innerHTML = t ? artistLinks(t) : 'Pick something from your library';
@@ -1841,9 +1849,15 @@ function albumLink(t) {
 // Clicking a song's cover in the player, the queue or History opens the album it's from.
 /** Whether Tempo can try to open this song's album. */
 const hasAlbum = (t) =>
-  !!t && ((t.source === 'spotify' && (t.albumId || (t.album && state.sp.connected))) || (t.source === 'local' && !!t.album) || (t.source === 'soundcloud' && !!t.album && !!t.artistId));
+  !!t &&
+  ((t.source === 'spotify' && (t.albumId || (t.album && state.sp.connected))) ||
+    (t.source === 'local' && !!t.album) ||
+    (t.source === 'soundcloud' && (!!t.scAlbum || (!!t.artistId && t.scAlbum !== null))));
+const albumTip = (t) => (t.album ? `Open the album “${t.album}”` : 'Open the album it’s on');
 /** Cover art that opens the album: a class and a tooltip for those that can. */
-const artAttrs = (t) => (hasAlbum(t) ? ` art-link" title="Open the album “${esc(t.album || '')}”` : '');
+const artAttrs = (t) => (hasAlbum(t) ? ` art-link" title="${esc(albumTip(t))}` : '');
+/** What SoundCloud said about songs' albums (urn -> album card, or null for none), this session. */
+const scAlbumOf = new Map();
 const openAlbumOf = guard(async (t) => {
   if (!hasAlbum(t)) return;
   const main = splitArtists(t.artist)[0] || t.artist || '';
@@ -1856,11 +1870,17 @@ const openAlbumOf = guard(async (t) => {
   }
   if (t.source === 'local') return go({ type: 'local-album', name: t.album, artist: t.albumArtist || main });
   if (t.source === 'soundcloud') {
-    // SoundCloud songs don't say which album they're on: look among their artist's albums.
-    const data = await api.soundcloud.artist(t.artistId);
-    const want = norm(t.album);
-    const hit = (data.lists || []).find((x) => x.type === 'album' && norm(x.name) === want) || (data.lists || []).find((x) => norm(x.name) === want);
-    if (hit) return go({ type: 'sc-pl', id: hit.id, name: hit.name, artwork: hit.artwork });
+    // SoundCloud songs don't say which album they're on: one from an album page remembers it,
+    // otherwise SoundCloud is asked (once per song).
+    let card = t.scAlbum || scAlbumOf.get(t.urn);
+    if (card === undefined) {
+      card = await api.soundcloud.albumOf(t.urn, t.artistId);
+      scAlbumOf.set(t.urn, card || null);
+    }
+    if (card) return go({ type: 'sc-pl', id: card.id, name: card.name, artwork: card.artwork, kind: 'album' });
+    t.scAlbum = null; // no album: its cover stops offering one
+    $('#np-art').classList.toggle('art-link', hasAlbum(player.current));
+    return toast(`“${t.title}” isn't on an album on SoundCloud`, { ms: 2500 });
   }
   toast(`Couldn't find the album “${t.album}”`, { ms: 2500 });
 });

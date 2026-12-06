@@ -250,6 +250,7 @@ pub fn run() {
             commands::sc_related,
             commands::sc_artist_tracks,
             commands::sc_artist_likes,
+            commands::sc_album_of,
             commands::media_update,
             commands::sc_artist_reposts,
             commands::sp_album,
