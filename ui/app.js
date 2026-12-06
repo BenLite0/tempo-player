@@ -1520,6 +1520,8 @@ function outputBadge() {
 function renderNowPlaying() {
   const t = player.current;
   $('#np-art').style.backgroundImage = cssUrl(t?.artwork);
+  $('#np-art').classList.toggle('art-link', hasAlbum(t));
+  $('#np-art').title = hasAlbum(t) ? `Open the album “${t.album}”` : '';
   setGlassArt(t?.artwork);
   $('#np-title').textContent = t ? t.title : 'Nothing playing';
   $('#np-artist').innerHTML = t ? artistLinks(t) : 'Pick something from your library';
@@ -1541,7 +1543,7 @@ function renderQueue() {
   const q = player.queue;
   const item = (t, i) => `<div class="q-item${i === player.index ? ' current' : ' movable'}" data-q="${i}">
       ${i === player.index ? '' : `<span class="q-grip" aria-hidden="true">${I.grip}</span>`}
-      <div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
+      <div class="r-art${artAttrs(t)}" data-qa="${i}" style="background-image:${cssUrl(t.artwork)}"></div>
       <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${t.autoplay ? '<span class="q-auto">Autoplay</span> ' : ''}${esc(t.artist)}</div></div>
       ${i === player.index ? '' : `<button class="icon-btn" data-qrm="${i}" title="Remove">${I.trash}</button>`}
     </div>`;
@@ -1562,7 +1564,7 @@ function renderSessionQueue() {
   const canMove = group.canControl;
   const row = (t, cur, k) => `<div class="q-item${cur ? ' current' : canMove ? ' movable' : ''}"${cur ? '' : ` data-q="${k}"`}>
       ${!cur && canMove ? `<span class="q-grip" aria-hidden="true">${I.grip}</span>` : ''}
-      <div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
+      <div class="r-art${artAttrs(t)}" data-qa="${cur ? 'now' : k}" style="background-image:${cssUrl(t.artwork)}"></div>
       <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}${cur ? '' : matchTag(t)}</div></div>
     </div>`;
   const up = m?.upcoming || [];
@@ -1590,6 +1592,13 @@ $('#queue-list').addEventListener('click', (e) => {
   if (queueDragJustEnded) return;
   const rm = e.target.closest('[data-qrm]');
   if (rm) return player.removeAt(+rm.dataset.qrm);
+  const art = e.target.closest('.art-link[data-qa]');
+  if (art) {
+    const k = art.dataset.qa;
+    // A listener's queue is the session's: the song playing, then what's coming up.
+    const t = group.role === 'guest' ? (k === 'now' ? group.latest?.track : group.latest?.upcoming?.[+k]) : player.queue[+k];
+    return openAlbumOf(t);
+  }
 });
 $('#queue-list').addEventListener('dblclick', (e) => {
   if (group.role === 'guest') return;
@@ -1825,6 +1834,34 @@ function albumLink(t) {
   if (t.source === 'local') return `<a class="link" data-album-local="${esc(t.album)}" data-artist="${esc(t.albumArtist || splitArtists(t.artist)[0] || '')}">${esc(t.album)}</a>`;
   return esc(t.album);
 }
+
+// ---------------------------------------------------------------- album from the artwork
+// Clicking a song's cover in the player, the queue or History opens the album it's from.
+/** Whether Tempo can try to open this song's album. */
+const hasAlbum = (t) =>
+  !!t && ((t.source === 'spotify' && (t.albumId || (t.album && state.sp.connected))) || (t.source === 'local' && !!t.album) || (t.source === 'soundcloud' && !!t.album && !!t.artistId));
+/** Cover art that opens the album: a class and a tooltip for those that can. */
+const artAttrs = (t) => (hasAlbum(t) ? ` art-link" title="Open the album “${esc(t.album || '')}”` : '');
+const openAlbumOf = guard(async (t) => {
+  if (!hasAlbum(t)) return;
+  const main = splitArtists(t.artist)[0] || t.artist || '';
+  if (t.source === 'spotify') {
+    if (t.albumId) return go({ type: 'sp-album', id: t.albumId, name: t.album, artwork: t.artwork });
+    // A song that came without its album's id (from a session, say): one search by album and artist.
+    const r = await api.spotify.search(`album:"${t.album.replace(/"/g, '')}" artist:"${main.replace(/"/g, '')}"`).catch(() => ({ tracks: [] }));
+    const hit = r.tracks.find((x) => x.albumId && norm(x.album) === norm(t.album));
+    if (hit) return go({ type: 'sp-album', id: hit.albumId, name: hit.album, artwork: hit.artwork });
+  }
+  if (t.source === 'local') return go({ type: 'local-album', name: t.album, artist: t.albumArtist || main });
+  if (t.source === 'soundcloud') {
+    // SoundCloud songs don't say which album they're on: look among their artist's albums.
+    const data = await api.soundcloud.artist(t.artistId);
+    const want = norm(t.album);
+    const hit = (data.lists || []).find((x) => x.type === 'album' && norm(x.name) === want) || (data.lists || []).find((x) => norm(x.name) === want);
+    if (hit) return go({ type: 'sc-pl', id: hit.id, name: hit.name, artwork: hit.artwork });
+  }
+  toast(`Couldn't find the album “${t.album}”`, { ms: 2500 });
+});
 
 // ---------------------------------------------------------------- genres
 // Genre tags on artist pages come from MusicBrainz, which knows which artist is which through
@@ -2692,6 +2729,7 @@ const findSpotifyArtist = guard(async (name) => {
 $('#view-extra').addEventListener('click', openLink);
 $('#view-header').addEventListener('click', openLink, true);
 $('#np-artist').addEventListener('click', openLink);
+$('#np-art').addEventListener('click', () => openAlbumOf(player.current));
 $('#btn-back').onclick = () => goBack();
 function goBack() {
   const prev = history.pop();
@@ -2857,7 +2895,7 @@ async function renderHistoryPanel() {
   $('#history-list').innerHTML = historyList.length
     ? `<div class="q-label">Recently played<span class="q-hint">Double-click to play</span></div>` +
       shown.map((t, i) => `<div class="q-item${t.id === player.current?.id ? ' current' : ''}" data-h="${i}">
-        <div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div>
+        <div class="r-art${artAttrs(t)}" data-ha="${i}" style="background-image:${cssUrl(t.artwork)}"></div>
         <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}</div></div>
         <span class="q-when">${esc(timeAgo(t._playedAt))}</span>
         <button class="icon-btn" data-hq="${i}" title="${group.role === 'guest' ? 'Suggest to the host' : 'Add to queue'}">${I.queue}</button>
@@ -2882,6 +2920,8 @@ $('#history-list').addEventListener('dblclick', (e) => {
   if (it && !e.target.closest('button')) playFrom(historyList, +it.dataset.h);
 });
 $('#history-list').addEventListener('click', guard(async (e) => {
+  const art = e.target.closest('.art-link[data-ha]');
+  if (art) return openAlbumOf(historyList[+art.dataset.ha]);
   const q = e.target.closest('[data-hq]');
   if (q) {
     const t = historyList[+q.dataset.hq];

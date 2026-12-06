@@ -793,3 +793,6 @@ html[data-theme^="liquid-glass"] .tb-btn.close:hover { background: #e81123; }
 .g-avatar.has-pic { background: center/cover no-repeat; }
 .g-avatar.big { width: 56px; height: 56px; font-size: 21px; }
 .av-pick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 4px; }
+/* Cover art that opens the song's album (player, queue, History). */
+.art-link { cursor: pointer; transition: filter .15s, box-shadow .15s; }
+.art-link:hover { filter: brightness(1.12); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent); }

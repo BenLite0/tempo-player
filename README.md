@@ -173,6 +173,10 @@ Every song in a list (search, artist pages, playlists, albums, mixes) has the sa
 
 With both Spotify and SoundCloud connected, **Your music → All likes** shows everything you've liked on both in one list, newest like first, with a song you've liked on both shown once. With SoundCloud's official sign-in, which doesn't say when you liked something, the two services take turns instead. Pages load from each service as you scroll, so it costs no more requests than opening both lists.
 
+## Opening an album from its cover
+
+Click a song's cover art in the player bar, the queue or History to open the album it's from: Spotify's album page, the album in your own music, or, for a SoundCloud song, the album of that name among its artist's albums. Covers that can do this light up when you point at them.
+
 ## History
 
 **History** (the clock button next to the queue, bottom right) opens a panel listing every song you listened to for at least 30 seconds (or half of a very short song), from Spotify, SoundCloud and your own files, newest first, with when you played it. It counts what you hear in Listen together sessions too. Double-click a song to play from there; hover a song to add it to the queue or remove it; **Clear** empties it. The panel shows the latest 200. The last 1,000 plays are kept in `history.json` in Tempo's data folder (`TempoData\data` in the portable version).
