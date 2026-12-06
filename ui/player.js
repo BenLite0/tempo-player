@@ -181,6 +181,14 @@ export class Player extends EventTarget {
     this._emit('queue');
     if (this.index === -1) this.playAt(this.queue.length - 1);
   }
+  /** Adds several songs at the end of the queue (a whole album, say); starts the first if nothing plays. */
+  addAllToQueue(tracks) {
+    if (this.locked || !tracks.length) return;
+    const first = this.queue.length;
+    this.queue.push(...tracks);
+    this._emit('queue');
+    if (this.index === -1) this.playAt(first);
+  }
   /** Adds songs at the end (autoplay). Returns how many were added. */
   appendAuto(tracks) {
     if (this.locked || !tracks.length) return 0;

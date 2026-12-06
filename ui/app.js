@@ -456,6 +456,10 @@ function go(view, { back = false, fresh = false } = {}) {
   renderList(VIEWS[view.type](view));
 }
 
+/** Albums, playlists and mixes: whole collections you might add to the queue in one go. */
+const QUEUE_ALL = ['sp-album', 'local-album', 'sc-pl', 'sp-pl', 'mix'];
+const canQueueAll = () => QUEUE_ALL.includes(state.view?.type) && state.view.readable !== false;
+
 function header({ kicker, title, sub, subHtml, icon, art, actions = '', filter = true, playLabel = 'Play', round = false, noPlay = false }) {
   return `<div class="vh-art${round ? ' round' : ''}" style="background-image:${cssUrl(art)}">${art ? '' : icon || ''}</div>
     <div class="vh-text">
@@ -464,7 +468,8 @@ function header({ kicker, title, sub, subHtml, icon, art, actions = '', filter =
       <div class="vh-sub">${subHtml ?? esc(sub || '')}</div>
       <div class="vh-actions">
         ${noPlay ? '' : `<button class="btn primary" data-list="play">${I.play}${esc(playLabel)}</button>
-        <button class="btn" data-list="shuffle">${I.shuffle}Shuffle</button>`}
+        <button class="btn" data-list="shuffle">${I.shuffle}Shuffle</button>
+        ${canQueueAll() ? `<button class="btn" data-list="queue" title="Add every song here to the end of the queue">${I.queue}Add to queue</button>` : ''}`}
         ${actions}
         ${filter ? `<input class="filter" id="filter" placeholder="Search" value="${esc(state.filter)}" />` : ''}
       </div>
@@ -751,6 +756,14 @@ $('#view-header').addEventListener('click', (e) => {
   const b = e.target.closest('[data-list]');
   if (!b) return;
   if (group.role === 'guest') return toast('The host controls playback. Press + on a song to add it to their queue.', { ms: 3500 });
+  if (b.dataset.list === 'queue') {
+    // Every song here, after what's already queued; what's playing carries on.
+    const list = visibleTracks().filter(canStart);
+    if (!list.length) return toast('Nothing here can be played.', { ms: 2500 });
+    player.addAllToQueue(list);
+    const what = state.view.type === 'mix' ? 'mix' : state.view.type.endsWith('album') || state.view.kind === 'album' ? 'album' : 'playlist';
+    return toast(`Added the ${what}'s ${list.length === 1 ? 'song' : `${list.length} songs`} to the queue`, { ms: 2200 });
+  }
   if (state.view.type === 'sp-pl' && state.view.readable === false) {
     return player.playSpotifyContext(state.view, b.dataset.list === 'shuffle');
   }
