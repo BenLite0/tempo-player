@@ -2603,7 +2603,7 @@ function radarGrid() {
   const ck = radar.checking;
   const notes = (radar.notes || []).map((n) => `<p class="tag-note">${esc(n)}</p>`).join('');
   const progress = ck
-    ? `<p class="tag-note">${esc(ck.what)}${ck.total > 1 ? `: ${ck.done} of ${ck.total}` : ''}… This runs slowly in the background (at most one Spotify request every 12 seconds, and 100 a day) so it never uses up Spotify's daily allowance or gets in the way of playback.</p>`
+    ? `<p class="tag-note">${esc(ck.what)}${ck.total > 1 ? `: ${ck.done} of ${ck.total}` : ''}… This runs slowly in the background (at most one Spotify request every 12 seconds, and 100 a day, about 45 artists) so it never uses up Spotify's daily allowance or gets in the way of playback. Following many artists, the first round takes a few days.</p>`
     : '';
   const upcoming = radar.upcoming.filter((u) => kindShown(u.kind) || (radarKind === 'singles' && u.kind === 'single'));
   const releases = radar.releases.filter((r) => kindShown(r.kind) || (radarKind === 'all' && r.kind === 'feature'));

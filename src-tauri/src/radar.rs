@@ -569,22 +569,26 @@ async fn run(app: &AppHandle) {
                     radar.cache.lock().unwrap().releases.retain(|_, r| r.source != "spotify" || ids.contains(r.followed.id.as_str()));
                     let todo: Vec<&Followed> = followed.iter().filter(|f| radar.due(&format!("sp:{}", f.id), ARTIST_EVERY)).collect();
                     let total = todo.len();
+                    let mut finished = true;
                     for (i, who) in todo.into_iter().enumerate() {
-                        // Spotify's daily allowance comes first: past background work's share, the
-                        // round pauses and carries on later (each artist keeps its own time).
-                        let paused = crate::spotify::background_wait().is_some();
-                        radar.set_progress(
-                            app,
-                            Some((
-                                i,
-                                total,
-                                if paused {
-                                    "Paused to stay within Spotify's daily allowance; carries on later"
-                                } else {
-                                    "Checking the artists you follow on Spotify"
-                                },
-                            )),
-                        );
+                        // Spotify's daily allowance comes first: once background work's share is
+                        // used, the round stops for today and carries on in a later run (each artist
+                        // keeps its own time), so SoundCloud and Coming soon below still get checked.
+                        // An artist takes 2 requests, or a few more with new releases: stop while
+                        // there's room for a whole one, rather than wait halfway through it.
+                        if crate::spotify::background_left() < 4 {
+                            let done = followed.len().saturating_sub(total - i);
+                            radar.note(
+                                "spotify-pace",
+                                Some(format!(
+                                    "Checked {done} of the {} artists you follow on Spotify so far. The rest follow over the next days, within Spotify's daily allowance.",
+                                    followed.len()
+                                )),
+                            );
+                            finished = false;
+                            break;
+                        }
+                        radar.set_progress(app, Some((i, total, "Checking the artists you follow on Spotify")));
                         wait_for_services().await;
                         let key = format!("sp:{}", who.id);
                         let first = !radar.cache.lock().unwrap().checked.contains_key(&key);
@@ -607,7 +611,10 @@ async fn run(app: &AppHandle) {
                             radar.save();
                         }
                     }
-                    radar.mark("sp:all");
+                    if finished {
+                        radar.note("spotify-pace", None);
+                        radar.mark("sp:all");
+                    }
                     radar.save();
                 }
                 Err(e) => radar.note("spotify", Some(e)),

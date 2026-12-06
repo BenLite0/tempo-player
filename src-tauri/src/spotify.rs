@@ -599,6 +599,13 @@ pub fn usage() -> Value {
     })
 }
 
+/// How many more requests background work may make today (within both limits).
+pub(crate) fn background_left() -> usize {
+    let mut u = USAGE.lock().unwrap();
+    u.prune(crate::settings::now_ms());
+    BACKGROUND_PER_DAY.saturating_sub(u.background.len()).min(ALL_PER_DAY.saturating_sub(u.all.len()))
+}
+
 /// How long background work has to wait for its share of the daily allowance (None = it may go).
 pub(crate) fn background_wait() -> Option<std::time::Duration> {
     USAGE.lock().unwrap().background_wait(crate::settings::now_ms())
