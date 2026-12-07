@@ -76,6 +76,13 @@ export function cleanShared(t) {
   return o;
 }
 
+/** A song in the host's queue, with the name of whoever added it. */
+function cleanWithBy(t) {
+  const o = cleanShared(t);
+  if (o && str(t.by, 40).trim()) o.by = str(t.by, 40).trim();
+  return o;
+}
+
 /** Parses an invite: https://relay/join/CODE, tempo://join?relay=..&room=.., or a bare code. */
 export function parseInvite(text, defaultRelay) {
   const s = String(text || '').trim();
@@ -416,8 +423,8 @@ export class Group extends EventTarget {
       case 'state':
         if (this.role !== 'guest') return;
         if (this.latest && m.seq < this.latest.seq && m.epoch === this.latest.epoch) return; // out of order
-        m.track = cleanShared(m.track);
-        m.upcoming = (Array.isArray(m.upcoming) ? m.upcoming : []).slice(0, 25).map(cleanShared).filter(Boolean);
+        m.track = cleanWithBy(m.track);
+        m.upcoming = (Array.isArray(m.upcoming) ? m.upcoming : []).slice(0, 25).map(cleanWithBy).filter(Boolean);
         m.pos = Number.isFinite(+m.pos) ? Math.max(0, +m.pos) : 0;
         m.at = Number.isFinite(+m.at) ? +m.at : this.serverNow();
         m.playing = m.playing === true;
@@ -560,13 +567,29 @@ export class Group extends EventTarget {
       t: 'state',
       epoch: this._epoch,
       seq: ++this._seq,
-      track: shareTrack(t),
+      track: this._shareWithBy(t),
       playing: !!(t && p.playing && !p.loading),
       loading: !!p.loading,
       pos: t ? p.livePosition() : 0,
       at: this.serverNow(),
-      upcoming: p.upcoming(25).map(shareTrack)
+      upcoming: p.upcoming(25).map((x) => this._shareWithBy(x))
     });
+  }
+
+  /**
+   * Who put a song in the host's queue: the listener who sent it, or else the host (autoplay's
+   * picks have no one). Shown beside each song in the queue.
+   */
+  addedBy(t) {
+    if (!t) return '';
+    return t._addedBy || (t.autoplay ? '' : this.name || 'Host');
+  }
+
+  _shareWithBy(t) {
+    const o = shareTrack(t);
+    const by = this.addedBy(t);
+    if (o && by) o.by = by;
+    return o;
   }
 
   // ---------------------------------------------------------------- guest

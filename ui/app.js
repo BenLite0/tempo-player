@@ -1605,6 +1605,7 @@ function renderQueue() {
   if ($('#queue-panel').hidden) return;
   if (queueDrag) return void (queueDrag.stale = true); // redraw once the drag ends
   const guest = group.role === 'guest';
+  const hosting = group.role === 'host';
   $('#queue-title').textContent = guest ? `${group.hostName || 'Host'}'s queue` : 'Queue';
   $('#queue-clear').hidden = guest;
   if (guest) return renderSessionQueue();
@@ -1613,6 +1614,7 @@ function renderQueue() {
       ${i === player.index ? '' : `<span class="q-grip" aria-hidden="true">${I.grip}</span>`}
       <div class="r-art${artAttrs(t)}" data-qa="${i}" style="background-image:${cssUrl(t.artwork)}"></div>
       <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${t.autoplay ? '<span class="q-auto">Autoplay</span> ' : ''}${esc(t.artist)}</div></div>
+      ${hosting ? byTag(group.addedBy(t)) : ''}
       ${i === player.index ? '' : `<button class="icon-btn" data-qrm="${i}" title="Remove">${I.trash}</button>`}
     </div>`;
   // Drawing thousands of rows (a shuffled library) makes the panel sluggish; show the next 200.
@@ -1626,6 +1628,9 @@ function renderQueue() {
     (state.settings?.autoplay && !player.locked && player.current ? `<p class="g-note" style="text-align:center">Autoplay is on: similar songs follow when the queue ends.</p>` : '');
 }
 
+/** In Listen together, the name of whoever added a song, on the right of its row. */
+const byTag = (name) => (name ? `<span class="q-by" title="Added by ${esc(name)}">${esc(name)}</span>` : '');
+
 /** A listener sees the session's queue: what the host is playing and what's coming up. */
 function renderSessionQueue() {
   const m = group.latest;
@@ -1634,6 +1639,7 @@ function renderSessionQueue() {
       ${!cur && canMove ? `<span class="q-grip" aria-hidden="true">${I.grip}</span>` : ''}
       <div class="r-art${artAttrs(t)}" data-qa="${cur ? 'now' : k}" style="background-image:${cssUrl(t.artwork)}"></div>
       <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}${cur ? '' : matchTag(t)}</div></div>
+      ${byTag(t.by)}
     </div>`;
   const up = m?.upcoming || [];
   const host = esc(group.hostName || 'the host');
@@ -1643,8 +1649,10 @@ function renderSessionQueue() {
     (up.length >= 25 ? `<p class="g-note" style="text-align:center">Showing the next 25.</p>` : '') +
     `<p class="g-note" style="text-align:center">${host} manages the queue${group.hostMeta.allowSuggestions !== false ? `. Press ${I.queue} on any song to add it.` : '.'}</p>`;
 }
+let queueRole = null; // starting or ending a session shows or hides who added each song
 group.addEventListener('change', () => {
-  if (group.role === 'guest' || $('#queue-title').textContent !== 'Queue') renderQueue();
+  if (group.role === 'guest' || $('#queue-title').textContent !== 'Queue' || group.role !== queueRole) renderQueue();
+  queueRole = group.role;
 });
 
 /** A listener reordering the session's queue: ask the host, and show the new order right away. */
@@ -3607,7 +3615,8 @@ group.addEventListener('suggest', guard(async (e) => {
   if (!state.settings.groupAllowSuggestions || !track) return;
   const t = await resolveForMe(track);
   if (!t) return toast(`${from?.name || 'Someone'} suggested “${track.title}”, but it isn't available on your accounts.`, { ms: 6000 });
-  player.addToQueue(t);
+  // A copy, so the name stays with this entry only (the same song may be in a list on screen).
+  player.addToQueue({ ...t, _addedBy: from?.name || 'A listener' });
   toast(`${from?.name || 'A listener'} added “${t.title}” to the queue`);
 }));
 
