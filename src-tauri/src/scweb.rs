@@ -262,9 +262,10 @@ async fn me_id(st: &AppState) -> Result<u64, String> {
 const ACTION_WINDOW: &str = "soundcloud-action";
 
 /// Sends one API request from a hidden soundcloud.com page and returns the HTTP status. Used for
-/// writes (likes) that SoundCloud refuses from anything but a browser. The page shares the sign-in
-/// window's browser profile, so it carries the same cookies as the website.
-async fn browser_write(app: &AppHandle, method: &reqwest::Method, url: &str, token: &str) -> Result<u16, String> {
+/// writes (likes, follows, playlist changes) that SoundCloud refuses from anything but a browser.
+/// The page shares the sign-in window's browser profile, so it carries the same cookies as the
+/// website. `body` goes as JSON.
+async fn browser_write(app: &AppHandle, method: &reqwest::Method, url: &str, token: &str, body: Option<&Value>) -> Result<u16, String> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     // Only an API URL and a plain token go into the page.
@@ -303,7 +304,10 @@ async fn browser_write(app: &AppHandle, method: &reqwest::Method, url: &str, tok
   let s = 'x';
   for (const credentials of ['include', 'omit']) {{
     try {{
-      const r = await fetch({url}, {{ method: {method}, headers: {{ Authorization: {auth} }}, credentials }});
+      const body = {body};
+      const headers = {{ Authorization: {auth} }};
+      if (body !== null) headers['Content-Type'] = 'application/json';
+      const r = await fetch({url}, {{ method: {method}, headers, body: body === null ? undefined : JSON.stringify(body), credentials }});
       s = r.status;
       break;
     }} catch (e) {{}}
@@ -313,6 +317,7 @@ async fn browser_write(app: &AppHandle, method: &reqwest::Method, url: &str, tok
             url = json!(url),
             method = json!(method.as_str()),
             auth = json!(format!("OAuth {token}")),
+            body = body.cloned().unwrap_or(Value::Null),
             tag = json!(tag),
         );
         w.eval(&js).map_err(|e| e.to_string())?;
@@ -697,7 +702,26 @@ pub async fn playlist_add(st: &AppState, id: &str, tracks: &[String]) -> Result<
     if ids.len() > 500 {
         return Err("SoundCloud playlists hold up to 500 songs.".into());
     }
-    send_body(st, reqwest::Method::PUT, &format!("/playlists/{pid}"), Some(&json!({ "playlist": { "tracks": ids } }))).await?;
+    let body = json!({ "playlist": { "tracks": ids } });
+    let path = format!("/playlists/{pid}");
+    let tok = token(st).ok_or("Sign in to SoundCloud (Settings → SoundCloud) to add songs to your playlists.")?;
+    let url = with_client_id(&path, &client_id(st).await?)?;
+    match fetch(st, &reqwest::Method::PUT, &url, Some(&tok), Some(&body)).await {
+        Ok(_) => {}
+        // SoundCloud's bot protection turns away changes that don't come from a browser (as with
+        // likes), so send it from a hidden soundcloud.com page, the way the website does.
+        Err(Fail::Status(403)) => {
+            let app = APP.get().ok_or("not ready")?;
+            let code = browser_write(app, &reqwest::Method::PUT, &url, &tok, Some(&body)).await?;
+            if !(200..300).contains(&code) {
+                return Err(format!("SoundCloud didn't accept the change to that playlist (error {code})."));
+            }
+        }
+        // Anything else (e.g. an expired sign-in): the usual path, which renews and retries.
+        Err(_) => {
+            send_body(st, reqwest::Method::PUT, &path, Some(&body)).await?;
+        }
+    }
     Ok(added)
 }
 
@@ -747,7 +771,7 @@ pub async fn set_liked(st: &AppState, urn: &str, liked: bool) -> Result<(), Stri
         // from one: a hidden soundcloud.com page, the way the website itself does it.
         Err(Fail::Status(403)) => {
             let app = APP.get().ok_or("not ready")?;
-            let code = browser_write(app, &method, &url, &tok).await?;
+            let code = browser_write(app, &method, &url, &tok, None).await?;
             if !done(code) {
                 return Err(format!("SoundCloud didn't accept the {} (error {code}).", if liked { "like" } else { "unlike" }));
             }
@@ -828,7 +852,7 @@ pub async fn set_following(st: &AppState, urn: &str, follow: bool) -> Result<(),
             // Bot protection: send it from a hidden soundcloud.com page, as for likes.
             Err(Fail::Status(403)) => {
                 let app = APP.get().ok_or("not ready")?;
-                let code = browser_write(app, &method, &url, &tok).await?;
+                let code = browser_write(app, &method, &url, &tok, None).await?;
                 if done(code) {
                     Ok(())
                 } else {
