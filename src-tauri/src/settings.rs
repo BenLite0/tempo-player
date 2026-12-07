@@ -27,6 +27,8 @@ pub struct Settings {
     pub group_allow_suggestions: bool,
     /// Listeners may skip, go back and seek (when hosting).
     pub group_allow_control: bool,
+    /// Listeners may drag songs in the queue to reorder them (when hosting).
+    pub group_allow_reorder: bool,
     /// "app": Spotify plays in the Spotify app (or another Connect device), lossless capable.
     /// "tempo": Spotify plays inside Tempo through the Web Playback SDK (no Spotify app needed).
     pub spotify_playback: String,
@@ -95,6 +97,7 @@ impl Default for Settings {
             relay_url: String::new(),
             group_allow_suggestions: true,
             group_allow_control: false,
+            group_allow_reorder: true,
             spotify_playback: "app".into(),
             nav_collapsed: vec![],
             soundcloud_relay_url: String::new(),

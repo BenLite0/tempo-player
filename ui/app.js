@@ -1584,7 +1584,7 @@ function renderQueue() {
 /** A listener sees the session's queue: what the host is playing and what's coming up. */
 function renderSessionQueue() {
   const m = group.latest;
-  const canMove = group.canControl;
+  const canMove = group.canReorder;
   const row = (t, cur, k) => `<div class="q-item${cur ? ' current' : canMove ? ' movable' : ''}"${cur ? '' : ` data-q="${k}"`}>
       ${!cur && canMove ? `<span class="q-grip" aria-hidden="true">${I.grip}</span>` : ''}
       <div class="r-art${artAttrs(t)}" data-qa="${cur ? 'now' : k}" style="background-image:${cssUrl(t.artwork)}"></div>
@@ -1638,7 +1638,7 @@ const qList = $('#queue-list');
 qList.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || e.target.closest('button')) return;
   const it = e.target.closest('.q-item.movable');
-  if (!it || (group.role === 'guest' && !group.canControl)) return;
+  if (!it || (group.role === 'guest' && !group.canReorder)) return;
   queueDrag = { el: it, from: +it.dataset.q, id: e.pointerId, y0: e.clientY, active: false, to: null, stale: false };
 });
 
@@ -3391,6 +3391,7 @@ function renderGroup() {
       <p class="g-note">Send this link to your friends. They'll need Tempo installed. Spotify songs play on each person's own Spotify (Premium). Your local files play from their library if they have the song, otherwise Tempo finds it on their Spotify or SoundCloud.</p>
       ${usingLocal ? `<p class="g-note warn">This link works for people on your network. For friends elsewhere, forward TCP port ${localRelay.port} on your router to this PC and swap the address for your public IP, or use a relay server.</p>` : ''}
       <label class="toggle"><input type="checkbox" id="g-allow" ${s.groupAllowSuggestions ? 'checked' : ''}/> Let listeners add songs to your queue</label>
+      <label class="toggle"><input type="checkbox" id="g-reorder" ${s.groupAllowReorder !== false ? 'checked' : ''}/> Let listeners drag songs to reorder the queue</label>
       <label class="toggle"><input type="checkbox" id="g-control" ${s.groupAllowControl ? 'checked' : ''}/> Let listeners skip, go back and seek</label>
       ${memberList()}
       ${blendSection()}
@@ -3475,12 +3476,14 @@ group.addEventListener('change', renderControlLock);
 
 group.addEventListener('control', (e) => {
   const { action, pos, from } = e.detail;
-  if (!state.settings.groupAllowControl || !player.current) return;
+  if (!player.current) return;
   if (action === 'move') {
+    if (state.settings.groupAllowReorder === false && !state.settings.groupAllowControl) return;
     // Reordering is quiet: everyone sees the new order in their queue.
     player.move(e.detail.from, e.detail.to);
     return;
   }
+  if (!state.settings.groupAllowControl) return;
   const who = from?.name || 'A listener';
   let note = '';
   if (action === 'next') {
@@ -3533,6 +3536,10 @@ groupBody.addEventListener('change', guard(async (e) => {
     await saveSettings({ groupAllowSuggestions: e.target.checked });
     group.setAllowSuggestions(e.target.checked);
   }
+  if (e.target.id === 'g-reorder') {
+    await saveSettings({ groupAllowReorder: e.target.checked });
+    group.setAllowReorder(e.target.checked);
+  }
   if (e.target.id === 'g-control') {
     await saveSettings({ groupAllowControl: e.target.checked });
     group.setAllowControl(e.target.checked);
@@ -3572,7 +3579,7 @@ groupBody.addEventListener('click', guard(async (e) => {
     }
     group.error = '';
     group.hostSpotifyClientId = state.settings.spotifyClientId || '';
-    group.start({ relay, name, allowSuggestions: state.settings.groupAllowSuggestions, allowControl: !!state.settings.groupAllowControl });
+    group.start({ relay, name, allowSuggestions: state.settings.groupAllowSuggestions, allowControl: !!state.settings.groupAllowControl, allowReorder: state.settings.groupAllowReorder !== false });
   }
   if (what === 'join') {
     const text = $('#g-invite').value;

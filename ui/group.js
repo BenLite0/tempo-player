@@ -146,6 +146,7 @@ export class Group extends EventTarget {
     this._resolving = false;
     this.allowSuggestions = true;
     this.allowControl = false;
+    this.allowReorder = true;
     this.relaySoundcloud = false; // the relay can serve SoundCloud to session members
     this.relayFeatures = new Set(); // e.g. 'blend' (older relays announce none)
     this._samples = [];
@@ -168,7 +169,7 @@ export class Group extends EventTarget {
   }
 
   // ---------------------------------------------------------------- lifecycle
-  start({ relay, name, allowSuggestions = true, allowControl = false }) {
+  start({ relay, name, allowSuggestions = true, allowControl = false, allowReorder = true }) {
     if (this.role) this.leave();
     this.role = 'host';
     this.relay = normalizeRelay(relay);
@@ -177,6 +178,7 @@ export class Group extends EventTarget {
     this.name = name;
     this.allowSuggestions = allowSuggestions;
     this.allowControl = allowControl;
+    this.allowReorder = allowReorder;
     this._connect();
   }
 
@@ -231,9 +233,19 @@ export class Group extends EventTarget {
     if (this.role === 'host') this._sendMeta();
   }
 
+  setAllowReorder(on) {
+    this.allowReorder = on;
+    if (this.role === 'host') this._sendMeta();
+  }
+
   /** Whether this listener may skip / go back / seek the session. */
   get canControl() {
     return this.role === 'guest' && this.hostMeta.allowControl === true && !!this.latest?.track;
+  }
+
+  /** Whether this listener may drag songs in the session's queue (its own permission, or full control). */
+  get canReorder() {
+    return this.role === 'guest' && (this.hostMeta.allowReorder === true || this.hostMeta.allowControl === true) && !!this.latest?.track;
   }
 
   /**
@@ -242,7 +254,8 @@ export class Group extends EventTarget {
    * names the playing song, so two people pressing skip at once skip one song.
    */
   control(action, arg) {
-    if (!this.canControl || !['next', 'prev', 'seek', 'move'].includes(action)) return false;
+    if (!['next', 'prev', 'seek', 'move'].includes(action)) return false;
+    if (!(action === 'move' ? this.canReorder : this.canControl)) return false;
     const msg = { t: 'control', action, trackId: this.latest.track.id };
     if (action === 'seek') msg.pos = Math.max(0, +arg || 0);
     // ("from" is taken: the relay stamps every message with its sender.)
@@ -393,6 +406,8 @@ export class Group extends EventTarget {
         this.hostMeta = {
           allowSuggestions: m.allowSuggestions !== false,
           allowControl: m.allowControl === true,
+          // Hosts before 0.1.18 don't say: they allow moves only with full control.
+          allowReorder: m.allowReorder === true,
           spotifyClientId: /^[0-9a-f]{32}$/i.test(m.spotifyClientId) ? m.spotifyClientId : ''
         };
         this.hostName = str(m.hostName, 40) || str(m.from?.name, 40) || 'Host';
@@ -418,8 +433,9 @@ export class Group extends EventTarget {
         return;
       }
       case 'control': {
-        if (this.role !== 'host' || !this.allowControl) return;
+        if (this.role !== 'host') return;
         const action = ['next', 'prev', 'seek', 'move'].includes(m.action) ? m.action : null;
+        if (!(action === 'move' ? this.allowReorder || this.allowControl : this.allowControl)) return;
         const pos = Number.isFinite(+m.pos) ? Math.max(0, +m.pos) : null;
         if (!action || (action === 'seek' && pos === null)) return;
         // Ignore requests about a song that's no longer playing (someone else already skipped).
@@ -525,6 +541,7 @@ export class Group extends EventTarget {
       hostName: this.name || 'Host',
       allowSuggestions: this.allowSuggestions,
       allowControl: this.allowControl,
+      allowReorder: this.allowReorder,
       spotifyClientId: this.hostSpotifyClientId || ''
     });
   }

@@ -56,6 +56,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "relayUrl",
         "groupAllowSuggestions",
         "groupAllowControl",
+        "groupAllowReorder",
         "spotifyPlayback",
         "navCollapsed",
         "relayAdminKey",
