@@ -191,6 +191,7 @@ document.addEventListener('click', (e) => {
     if (a === 'radar-features') return toggleRadarFeatures();
     if (a === 'radar-refresh') return refreshRadar();
     if (a === 'radar-spotify') return checkRadarSpotify();
+    if (a === 'artist-more') return moreArtistReleases(act);
     if (a === 'mix-rename') return renameMix();
     if (a === 'mix-delete') return deleteMix();
     if (a === 'history-clear') return clearHistory();
@@ -323,8 +324,17 @@ const VIEWS = {
       empty: `<div class="empty">${I.list}<h3>No popular songs found</h3><p>Spotify's search didn't return songs for this artist; their releases are below.</p></div>`,
       extra: () => {
         if (!data) return '';
-        const by = (type) => data.albums.filter((a) => a.type === type);
-        return cardGrid('Albums', by('album'), 'sp-album') + cardGrid('Singles and EPs', by('single'), 'sp-album') + cardGrid('Compilations', by('compilation'), 'sp-album');
+        artistPage = { id: v.id, data, def };
+        // The newest 10 albums and 10 singles come with the page; more of each, and compilations,
+        // only when asked (artist and album pages have a small daily allowance at Spotify).
+        const section = (title, group) => {
+          const list = data.albums.filter((a) => a.type === group);
+          const next = data.more?.[group];
+          if (!list.length && next == null) return '';
+          const more = next == null ? '' : `<div class="load-more"><button class="btn" data-action="artist-more" data-group="${group}">${list.length ? `More ${title.toLowerCase()}` : `Show ${title.toLowerCase()}`}</button></div>`;
+          return (list.length ? cardGrid(title, list, 'sp-album') : `<section class="cards"><h3>${esc(title)}</h3></section>`) + more;
+        };
+        return section('Albums', 'album') + section('Singles and EPs', 'single') + section('Compilations', 'compilation');
       }
     };
     return def;
@@ -924,7 +934,8 @@ async function fillSpotifyUsage() {
   const el = $('#sp-usage');
   if (!u || !el) return;
   const bg = `${u.background} of them in the background (at most ${u.backgroundMax} a day)`;
-  el.innerHTML = `Tempo asked Spotify ${u.day} ${u.day === 1 ? 'time' : 'times'} in the last 24 hours, ${bg}. ` +
+  const artists = u.artists != null ? ` ${u.artists} of them were for artist and album pages, which Spotify allows only about 110 a day (Release Radar and pictures stop at ${u.artistsBackgroundMax}, to leave you the rest).` : '';
+  el.innerHTML = `Tempo asked Spotify ${u.day} ${u.day === 1 ? 'time' : 'times'} in the last 24 hours, ${bg}.${artists} ` +
     (u.waitMin ? `<b>Spotify asked Tempo to wait about ${u.waitMin >= 90 ? `${Math.ceil(u.waitMin / 60)} hours` : `${u.waitMin} minutes`}.</b> ` : '') +
     (u.artistsWaitMin && !u.waitMin ? `<b>Spotify asked Tempo to wait about ${hoursOrMin(u.artistsWaitMin)} before opening artist and album pages again</b> (they seem to have a small allowance of their own); playing, search and your likes still work. ` : '') +
     (u.backgroundPausedMin && !u.waitMin ? 'Background work (Release Radar, genre pictures) is paused for today to leave the rest for you. ' : '') +
@@ -2769,7 +2780,7 @@ const toggleRadarFeatures = guard(async () => {
 const checkRadarSpotify = guard(async () => {
   const left = radar?.spotifyLeft ?? 1;
   if (radar?.artistsWaitMin) return toast(`Spotify asked Tempo to wait about ${hoursOrMin(radar.artistsWaitMin)} before asking about artists again.`, { ms: 4000 });
-  if (left < 3) return toast(`Release Radar has used its ${radar.spotifyMax} Spotify requests for the last 24 hours. Try again later.`, { ms: 4000 });
+  if (left < 3) return toast(`Release Radar can't ask Spotify again yet: it has used its ${radar.spotifyMax} requests for the day, or Tempo has already opened 60 artist and album pages today (Spotify allows only about 110, so the rest are kept for you).`, { ms: 5000 });
   await api.radar.checkSpotify();
   toast(`Asking Spotify about the artists you follow (up to ${left} requests)…`, { ms: 3000 });
   await redrawRadar();
@@ -2791,6 +2802,27 @@ const findRadarRelease = guard(async (r) => {
   }
   toast(`Couldn't find “${r.title}” on Spotify or SoundCloud yet. Opening it on MusicBrainz.`, { ms: 3500 });
   api.openUrl(r.link);
+});
+
+// ---------------------------------------------------------------- artist page: more releases
+let artistPage = null; // { id, data, def } of the Spotify artist page on screen
+const moreArtistReleases = guard(async (btn) => {
+  const p = artistPage;
+  const group = btn.dataset.group;
+  if (!p || state.view.type !== 'sp-artist' || state.view.id !== p.id || p.data.more?.[group] == null) return;
+  btn.disabled = true;
+  btn.textContent = 'Loading…';
+  try {
+    const r = await api.spotify.artistReleases(p.id, group, p.data.more[group]);
+    for (const a of r.albums) if (!p.data.albums.some((x) => x.id === a.id)) p.data.albums.push({ ...a, type: group === 'compilation' ? 'compilation' : a.type });
+    p.data.more[group] = r.next;
+  } finally {
+    if (state.view.type === 'sp-artist' && state.view.id === p.id) {
+      const scroll = $('#content').scrollTop;
+      $('#view-extra').innerHTML = p.def.extra();
+      $('#content').scrollTop = scroll;
+    }
+  }
 });
 
 const refreshRadar = guard(async () => {

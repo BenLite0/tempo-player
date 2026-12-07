@@ -104,6 +104,7 @@ export const api = {
     state: () => invoke('sp_state'),
     token: () => invoke('sp_token'),
     artist: (id) => cached(`sp:${id}`, () => invoke('sp_artist', { id }), SPOTIFY_PAGE_TTL),
+    artistReleases: (id, group, offset) => invoke('sp_artist_releases', { id, group, offset }),
     album: (id, cursor) => cached(`spa:${id}:${cursor ?? ''}`, () => invoke('sp_album', { id, cursor }), SPOTIFY_PAGE_TTL),
     moreLike: (artistIds) => invoke('sp_more_like', { artistIds })
   },

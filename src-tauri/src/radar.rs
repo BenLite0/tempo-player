@@ -479,7 +479,7 @@ impl Radar {
             "checkedAt": c.checked.values().max(),
             "seenAt": c.seen_at,
             "windowDays": WINDOW_DAYS,
-            "spotifyLeft": crate::spotify::background_left(),
+            "spotifyLeft": crate::spotify::radar_left(),
             "spotifyMax": crate::spotify::BACKGROUND_PER_DAY,
             "notes": self.notes.lock().unwrap().values().cloned().collect::<Vec<_>>(),
         })
@@ -652,7 +652,7 @@ async fn run(app: &AppHandle) {
                 for (i, who) in todo.into_iter().enumerate() {
                     // An artist takes 1 request (2 when their albums are due): stop while there's
                     // room for a whole one. The rest carry on next time.
-                    if crate::spotify::background_left() < 3 || crate::spotify::catalog_blocked() {
+                    if crate::spotify::radar_left() < 3 || crate::spotify::catalog_blocked() {
                         finished = false;
                         break;
                     }
@@ -696,9 +696,10 @@ async fn run(app: &AppHandle) {
                             );
                         }
                         format!(
-                            "Checked {checked} artists on Spotify this time{}. Release Radar asks Spotify at most {} times a day, so the rest wait for {}.",
+                            "Checked {checked} artists on Spotify this time{}. Release Radar asks Spotify at most {} times a day, and stops once Tempo has opened {} artist and album pages in a day (Spotify allows only about 110), so the rest wait for {}.",
                             if never > 0 { format!(" ({never} of the {} you follow not yet)", followed.len()) } else { String::new() },
                             crate::spotify::BACKGROUND_PER_DAY,
+                            crate::spotify::CATALOG_BACKGROUND_MAX,
                             if auto { "the next days" } else { "another press of Check Spotify, once there's room again" }
                         )
                     }),

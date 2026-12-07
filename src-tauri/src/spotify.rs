@@ -185,7 +185,7 @@ async fn api(
             None if method != reqwest::Method::GET => req.header("Content-Length", "0"),
             None => req,
         };
-        record_request();
+        record_request(path);
         let res = req.send().await.map_err(|e| e.to_string())?;
         let status = res.status().as_u16();
         log_request(method.as_str(), path, status);
@@ -319,29 +319,21 @@ pub async fn artist(st: &AppState, id: &str) -> Result<Value, String> {
     let a = api(st, reqwest::Method::GET, &format!("/artists/{}", enc(id)), &[], None).await?;
     let name = a["name"].as_str().unwrap_or_default().to_string();
 
-    // Spotify allows at most 10 per page here (since Feb 2026); fetch up to 100 releases.
+    // Releases come 10 a page (since Feb 2026) and artist and album requests have a small daily
+    // allowance, so the page opens with the newest 10 albums and 10 singles; "Show more" asks for
+    // more of one kind (and compilations only when asked).
     let mut albums: Vec<Value> = vec![];
-    let mut offset = 0u64;
-    for _ in 0..10 {
-        let v = api(
-            st,
-            reqwest::Method::GET,
-            &format!("/artists/{}/albums", enc(id)),
-            &[("include_groups", "album,single,compilation".into()), ("limit", "10".into()), ("offset", offset.to_string())],
-            None,
-        )
-        .await?;
-        let items = v["items"].as_array().cloned().unwrap_or_default();
-        for a in items.iter().filter_map(album_card) {
-            if !albums.iter().any(|x| x["id"] == a["id"]) {
-                albums.push(a);
+    let mut more = serde_json::Map::new();
+    for group in ["album", "single"] {
+        let (items, next) = artist_group(st, id, group, 0).await?;
+        for card in items {
+            if !albums.iter().any(|x| x["id"] == card["id"]) {
+                albums.push(card);
             }
         }
-        if v["next"].is_null() || items.is_empty() {
-            break;
-        }
-        offset += items.len() as u64;
+        more.insert(group.into(), json!(next));
     }
+    more.insert("compilation".into(), json!(0));
 
     let mut popular: Vec<Track> = vec![];
     let q = format!("artist:\"{}\"", name.replace('"', ""));
@@ -374,7 +366,27 @@ pub async fn artist(st: &AppState, id: &str) -> Result<Value, String> {
         "link": a["external_urls"]["spotify"],
         "popular": popular,
         "albums": albums,
+        "more": more,
     }))
+}
+
+/// One page of an artist's releases of one kind for their page: cards, and the offset of the
+/// next page (None: that's all).
+pub async fn artist_group(st: &AppState, id: &str, group: &str, offset: u64) -> Result<(Vec<Value>, Option<u64>), String> {
+    if !matches!(group, "album" | "single" | "compilation") {
+        return Err("Unknown kind of release".into());
+    }
+    let v = api(
+        st,
+        reqwest::Method::GET,
+        &format!("/artists/{}/albums", enc(id)),
+        &[("include_groups", group.into()), ("limit", "10".into()), ("offset", offset.to_string())],
+        None,
+    )
+    .await?;
+    let items = v["items"].as_array().cloned().unwrap_or_default();
+    let next = (!v["next"].is_null() && !items.is_empty()).then(|| offset + items.len() as u64);
+    Ok((items.iter().filter_map(album_card).collect(), next))
 }
 
 /// Songs to keep playing after `artist_ids`' songs (autoplay). Spotify removed recommendations and
@@ -562,6 +574,7 @@ pub fn load_backoff(cache_dir: &std::path::Path) {
         let mut u = USAGE.lock().unwrap();
         u.all = list("all");
         u.background = list("background");
+        u.catalog = list("catalog");
         u.prune(crate::settings::now_ms());
     }
     let _ = USAGE_FILE.set(usage);
@@ -626,10 +639,12 @@ const DAY_MS: u64 = 86_400_000;
 struct Usage {
     all: std::collections::VecDeque<u64>,
     background: std::collections::VecDeque<u64>,
+    /// Artist and album requests, which have a small allowance of their own (about 110 a day).
+    catalog: std::collections::VecDeque<u64>,
 }
 impl Usage {
     fn prune(&mut self, now: u64) {
-        for q in [&mut self.all, &mut self.background] {
+        for q in [&mut self.all, &mut self.background, &mut self.catalog] {
             while q.front().is_some_and(|t| t + DAY_MS <= now) {
                 q.pop_front();
             }
@@ -644,21 +659,28 @@ impl Usage {
     }
 }
 static USAGE: std::sync::Mutex<Usage> =
-    std::sync::Mutex::new(Usage { all: std::collections::VecDeque::new(), background: std::collections::VecDeque::new() });
+    std::sync::Mutex::new(Usage {
+        all: std::collections::VecDeque::new(),
+        background: std::collections::VecDeque::new(),
+        catalog: std::collections::VecDeque::new(),
+    });
 static USAGE_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 static LOG_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 static QUOTA_HIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn save_usage(u: &Usage) {
     if let Some(path) = USAGE_FILE.get() {
-        let _ = std::fs::write(path, json!({ "all": u.all, "background": u.background }).to_string());
+        let _ = std::fs::write(path, json!({ "all": u.all, "background": u.background, "catalog": u.catalog }).to_string());
     }
 }
-fn record_request() {
+fn record_request(path: &str) {
     let now = crate::settings::now_ms();
     let mut u = USAGE.lock().unwrap();
     u.prune(now);
     u.all.push_back(now);
+    if is_catalog(path) {
+        u.catalog.push_back(now);
+    }
     save_usage(&u);
 }
 fn record_background() {
@@ -700,7 +722,27 @@ pub fn usage() -> Value {
         "backgroundPausedMin": wait.map(|w| w.as_secs().div_ceil(60)),
         "waitMin": backoff_left().map(|w| w.as_secs().div_ceil(60)),
         "artistsWaitMin": catalog_left().map(|w| w.as_secs().div_ceil(60)),
+        "artists": u.catalog.len(),
+        "artistsBackgroundMax": CATALOG_BACKGROUND_MAX,
     })
+}
+
+/// Artist and album requests seem to have an allowance of about 110 a day. Release Radar's Spotify
+/// check and genre pictures stop once Tempo has made this many in 24 hours, leaving the rest for
+/// the artist and album pages you open.
+pub const CATALOG_BACKGROUND_MAX: usize = 60;
+
+/// How many more artist or album requests background work may make (Release Radar, pictures).
+pub(crate) fn catalog_room() -> usize {
+    let mut u = USAGE.lock().unwrap();
+    u.prune(crate::settings::now_ms());
+    CATALOG_BACKGROUND_MAX.saturating_sub(u.catalog.len())
+}
+
+/// How many more requests Release Radar's Spotify check may make now: within background work's
+/// daily share and the artist-and-album room.
+pub(crate) fn radar_left() -> usize {
+    background_left().min(catalog_room())
 }
 
 /// How many more requests background work may make today (within both limits).

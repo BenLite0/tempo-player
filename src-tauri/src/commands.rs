@@ -295,6 +295,12 @@ pub async fn sp_login(app: AppHandle, state: State<'_, AppState>) -> R<spotify::
 pub fn sp_logout(state: State<'_, AppState>) {
     spotify::logout(&state)
 }
+/// More of an artist's releases of one kind ("album", "single" or "compilation") for their page.
+#[tauri::command]
+pub async fn sp_artist_releases(state: State<'_, AppState>, id: String, group: String, offset: u64) -> R<Value> {
+    let (albums, next) = spotify::artist_group(&state, &id, &group, offset).await?;
+    Ok(json!({ "albums": albums, "next": next }))
+}
 #[tauri::command]
 pub async fn sp_saved(state: State<'_, AppState>, cursor: Option<Value>) -> R<spotify::Page<spotify::Track>> {
     spotify::saved(&state, cursor).await
