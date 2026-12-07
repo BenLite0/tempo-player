@@ -50,6 +50,8 @@ Tempo shows up in the system's media controls: Windows' volume pop-up and lock s
 
 Tempo draws its own title bar in the theme's colours, with minimize, maximize and close on Windows and Linux (drag it to move the window, double-click it to maximize); on macOS the usual traffic lights sit on it. **Use the system's title bar** in the same section switches back to the system's own after a restart, for example on Linux tiling window managers.
 
+Drag the inner edge of the sidebar, or of the queue, history or Listen together panel (they share one width), to make it wider or narrower; double-click the edge for the usual width. Tempo remembers the widths, and always leaves the song list enough room for its columns.
+
 ## Updates
 
 Tempo checks for a new version a little after it starts and every few hours (turn this off in **Settings → Updates**, which also has a **Check for updates** button). When there is one, a card shows what's new with **Update and restart**: Tempo downloads the new version, installs it and reopens where you were. **Later** hides it until the next version.

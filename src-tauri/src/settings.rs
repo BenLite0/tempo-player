@@ -77,6 +77,10 @@ pub struct Settings {
     pub ui_scale: f64,
     /// Take the media keys for Tempo, so they control it whatever else is open.
     pub media_keys_global: bool,
+    /// Width of the left sidebar in CSS pixels, as dragged (0 = the usual 248).
+    pub sidebar_width: u32,
+    /// Width of the queue, history and Listen together panels (0 = the usual 340).
+    pub panel_width: u32,
 }
 
 impl Default for Settings {
@@ -122,6 +126,8 @@ impl Default for Settings {
             system_title_bar: false,
             ui_scale: 1.0,
             media_keys_global: false,
+            sidebar_width: 0,
+            panel_width: 0,
         }
     }
 }

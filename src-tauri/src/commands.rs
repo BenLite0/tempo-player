@@ -106,6 +106,12 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         next.theme = "ember-dark".into();
     }
     next.ui_scale = clamp_scale(next.ui_scale);
+    if next.sidebar_width != 0 {
+        next.sidebar_width = next.sidebar_width.clamp(180, 440);
+    }
+    if next.panel_width != 0 {
+        next.panel_width = next.panel_width.clamp(260, 640);
+    }
     // A small picture made by Tempo itself (see ui/app.js); anything else is dropped.
     let a = next.group_avatar.as_str();
     let b64 = a.strip_prefix("data:image/jpeg;base64,");

@@ -106,7 +106,7 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 
 #app {
   display: grid;
-  grid-template-columns: 248px 1fr auto;
+  grid-template-columns: var(--side-w, 248px) 1fr auto;
   grid-template-rows: 1fr 88px;
   grid-template-areas: "side main queue" "player player player";
   height: 100vh;
@@ -115,6 +115,8 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 /* ---------- sidebar ---------- */
 .sidebar {
   grid-area: side;
+  position: relative;
+  min-width: 0;
   background: var(--bg-2);
   border-right: 1px solid var(--line);
   display: flex; flex-direction: column;
@@ -127,12 +129,12 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 
 .search-box { display: flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; margin: 0 4px 14px; }
 .search-box svg { color: var(--muted); width: 16px; height: 16px; }
-.search-box input { flex: 1; background: none; border: 0; outline: 0; height: 34px; }
+.search-box input { flex: 1; min-width: 0; text-overflow: ellipsis; background: none; border: 0; outline: 0; height: 34px; }
 .search-box:focus-within { border-color: var(--accent); }
 
 .nav { flex: 1; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
 .nav-section { margin-bottom: 18px; }
-.nav-title { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 700; letter-spacing: .9px; text-transform: uppercase; color: var(--faint); padding: 0 10px 6px; }
+.nav-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; white-space: nowrap; font-size: 11px; font-weight: 700; letter-spacing: .9px; text-transform: uppercase; color: var(--faint); padding: 0 10px 6px; }
 .nav-title .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 7px; }
 .nav-title .who { text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--faint); max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 7px; color: var(--muted); text-align: left; white-space: nowrap; overflow: hidden; }
@@ -261,7 +263,7 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .qtable td:first-child { color: var(--text); font-weight: 600; white-space: nowrap; }
 
 /* ---------- queue ---------- */
-.side-panel { grid-area: queue; width: 340px; background: var(--bg-2); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.side-panel { grid-area: queue; position: relative; width: var(--panel-w, 340px); background: var(--bg-2); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .queue-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 16px 8px; }
 .queue-head h3 { margin: 0; font-size: 15px; }
 .queue-head .icon-btn { width: auto; padding: 0 10px; font-size: 12px; color: var(--muted); }
@@ -796,3 +798,15 @@ html[data-theme^="liquid-glass"] .tb-btn.close:hover { background: #e81123; }
 /* Cover art that opens the song's album (player, queue, History). */
 .art-link { cursor: pointer; transition: filter .15s, box-shadow .15s; }
 .art-link:hover { filter: brightness(1.12); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent); }
+
+/* ---------- resizable sidebar and side panels ---------- */
+/* A thin strip on the inner edge: drag to resize, double-click for the usual width. */
+.resizer { position: absolute; top: 0; bottom: 0; width: 8px; z-index: 30; cursor: col-resize; touch-action: none; }
+.sidebar > .resizer { right: -4px; }
+.side-panel > .resizer { left: -4px; }
+.resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; border-radius: 2px; background: var(--accent); opacity: 0; transition: opacity .15s .1s; }
+.resizer:hover::after, .resizer.dragging::after { opacity: .7; }
+html[data-theme^="liquid-glass"] .resizer { top: var(--glass-top, 0); }
+html[data-theme^="liquid-glass"] .side-panel > .resizer { top: 0; }
+body.resizing, body.resizing * { cursor: col-resize !important; }
+body.resizing iframe { pointer-events: none; }

@@ -4324,10 +4324,86 @@ $('#titlebar').addEventListener('click', (e) => {
   if (b.dataset.win === 'close') appWindow.close();
 });
 
+// ---------------------------------------------------------------- resizable sidebar and panels
+// Drag the inner edge of the sidebar or of the queue / history / Listen together panel (they share
+// one width). Double-click the edge for the usual width. Widths are saved in settings.
+const PANES = {
+  side: { key: 'sidebarWidth', css: '--side-w', usual: 248, min: 180, max: 440 },
+  panel: { key: 'panelWidth', css: '--panel-w', usual: 340, min: 260, max: 640 }
+};
+const MAIN_MIN = 700; // the song list keeps room for all its columns
+const paneWant = {}; // what you dragged to; the window may be too narrow to show it all
+const paneShown = (k) => {
+  const el = k === 'side' ? $('.sidebar') : [...document.querySelectorAll('.side-panel')].find((p) => !p.hidden);
+  return el ? el.getBoundingClientRect().width : 0;
+};
+function applyPaneWidths() {
+  for (const k of Object.keys(PANES)) {
+    const p = PANES[k];
+    const want = paneWant[k] || p.usual;
+    const room = innerWidth - paneShown(k === 'side' ? 'panel' : 'side') - MAIN_MIN;
+    document.documentElement.style.setProperty(p.css, `${Math.round(Math.max(p.min, Math.min(want, room)))}px`);
+  }
+}
+function setupResizers() {
+  for (const k of Object.keys(PANES)) paneWant[k] = +state.settings[PANES[k].key] || 0;
+  const hosts = [[$('.sidebar'), 'side'], ...[...document.querySelectorAll('.side-panel')].map((el) => [el, 'panel'])];
+  for (const [host, k] of hosts) {
+    const h = document.createElement('div');
+    h.className = 'resizer';
+    h.dataset.resize = k;
+    h.title = 'Drag to resize · double-click for the usual width';
+    host.appendChild(h);
+  }
+  let drag = null;
+  const save = (k) => api.settings.set({ [PANES[k].key]: paneWant[k] || 0 }).catch(() => {});
+  document.addEventListener('pointerdown', (e) => {
+    const h = e.target.closest('.resizer');
+    if (!h || e.button !== 0) return;
+    e.preventDefault();
+    const k = h.dataset.resize, host = h.parentElement.getBoundingClientRect();
+    drag = { k, h, edge: k === 'side' ? host.left : host.right };
+    h.setPointerCapture(e.pointerId);
+    h.classList.add('dragging');
+    document.body.classList.add('resizing');
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const p = PANES[drag.k];
+    const w = drag.k === 'side' ? e.clientX - drag.edge : drag.edge - e.clientX;
+    const other = drag.k === 'side' ? paneShown('panel') : paneShown('side');
+    drag.moved = true;
+    paneWant[drag.k] = Math.round(Math.max(p.min, Math.min(p.max, w, innerWidth - other - MAIN_MIN)));
+    applyPaneWidths();
+  });
+  const end = () => {
+    if (!drag) return;
+    drag.h.classList.remove('dragging');
+    document.body.classList.remove('resizing');
+    if (drag.moved) save(drag.k);
+    drag = null;
+  };
+  document.addEventListener('pointerup', end);
+  document.addEventListener('pointercancel', end);
+  document.addEventListener('dblclick', (e) => {
+    const h = e.target.closest('.resizer');
+    if (!h) return;
+    paneWant[h.dataset.resize] = 0;
+    applyPaneWidths();
+    save(h.dataset.resize);
+  });
+  addEventListener('resize', applyPaneWidths);
+  // Opening a panel in a narrow window can squeeze the list, so widths are checked again.
+  const mo = new MutationObserver(applyPaneWidths);
+  document.querySelectorAll('.side-panel').forEach((el) => mo.observe(el, { attributes: true, attributeFilter: ['hidden'] }));
+  applyPaneWidths();
+}
+
 // ---------------------------------------------------------------- boot
 (async function boot() {
   await refreshSettings();
   applyTheme(state.settings.theme);
+  setupResizers();
   document.documentElement.style.setProperty('--zoom', +state.settings.uiScale || 1);
   setupTitleBar();
   document.body.classList.add(state.settings.platform === 'macos' ? 'darwin' : state.settings.platform);
