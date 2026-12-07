@@ -3255,8 +3255,46 @@ const rejected = new Map(); // song id -> Set of candidate ids
 const lookups = new Map(); // `${song id}|${service}` -> Promise<list>
 const MATCH_TTL = 60 * 60e3, MISS_TTL = 5 * 60e3;
 
-function candidatesOn(source, want) {
-  const key = `${want.id}|${source}`;
+// What Spotify has for an ISRC (a recording's code), kept for weeks across restarts: the answer
+// rarely changes, and SoundCloud label releases come up again and again (each look is a request
+// against Spotify's small daily allowance). id -> { at, track (or null: Spotify doesn't have it) }
+const ISRC_KEY = 'tempo.spotifyIsrc', ISRC_TTL = 21 * 24 * 3600e3, ISRC_MISS_TTL = 7 * 24 * 3600e3;
+let isrcCache = null;
+function isrcStore() {
+  if (!isrcCache) {
+    isrcCache = new Map();
+    try {
+      for (const [k, v] of JSON.parse(localStorage.getItem(ISRC_KEY) || '[]')) isrcCache.set(k, v);
+    } catch {}
+  }
+  return isrcCache;
+}
+let isrcSaveTimer = 0;
+function isrcRemember(isrc, track) {
+  const m = isrcStore();
+  m.delete(isrc);
+  m.set(isrc, { at: Date.now(), track: track || null });
+  while (m.size > 3000) m.delete(m.keys().next().value);
+  clearTimeout(isrcSaveTimer);
+  isrcSaveTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(ISRC_KEY, JSON.stringify([...m]));
+    } catch {}
+  }, 2000);
+}
+/** Spotify's song for an ISRC: a track, null (it doesn't have it), or undefined (not known yet). */
+function isrcKnown(isrc) {
+  const hit = isrcStore().get(isrc);
+  if (!hit || Date.now() - hit.at > (hit.track ? ISRC_TTL : ISRC_MISS_TTL)) return undefined;
+  return hit.track;
+}
+
+/**
+ * `isrcOnly`: only an exact ISRC match will do (Prefer Spotify's copy), so there's no point in a
+ * second search by name when the ISRC finds nothing.
+ */
+function candidatesOn(source, want, { isrcOnly = false } = {}) {
+  const key = `${want.id}|${source}${isrcOnly ? '|isrc' : ''}`;
   const hit = matches.get(key);
   if (hit && Date.now() - hit.at < (hit.list.length ? MATCH_TTL : MISS_TTL)) return Promise.resolve(hit.list);
   if (lookups.has(key)) return lookups.get(key);
@@ -3265,9 +3303,24 @@ function candidatesOn(source, want) {
     const found = new Map();
     const add = (res) => res?.tracks?.forEach((c) => isPlayable(c) && c.access !== 'preview' && found.set(c.id, c));
     const best = () => rank(want, [...found.values()]);
-    // A recording's ISRC finds it on Spotify exactly, in one request.
-    if (source === 'spotify' && want.isrc) add(await search(`isrc:${want.isrc}`).catch(() => null));
+    // A recording's ISRC finds it on Spotify exactly, in one request (and is remembered for weeks).
+    if (source === 'spotify' && want.isrc) {
+      const known = isrcKnown(want.isrc);
+      if (known) found.set(known.id, known);
+      else if (known === undefined) {
+        const res = await search(`isrc:${want.isrc}`).catch(() => null);
+        if (res) {
+          const exact = res.tracks?.find((c) => c.isrc === want.isrc && isPlayable(c) && c.access !== 'preview');
+          isrcRemember(want.isrc, exact || null);
+        }
+        add(res);
+      }
+    }
     let list = best();
+    if (isrcOnly) {
+      matches.set(key, { at: Date.now(), list: list.slice(0, 8) });
+      return list;
+    }
     if (!list.length) {
       add(await search(queryFor(want))); // a failure here (rate limit, offline) isn't remembered as "not found"
       list = best();
@@ -3367,7 +3420,7 @@ player.betterCopy = async (t) => {
   // the same recording, and it's one quick lookup. The artist's own lossless file still wins.
   if (!s.preferSpotifyCopy || t.source !== 'soundcloud' || !t.isrc || !state.sp.connected) return null;
   if (t.originalLossless && s.preferSoundcloudOriginals) return null;
-  const list = await candidatesOn('spotify', t);
+  const list = await candidatesOn('spotify', t, { isrcOnly: true });
   return list.find((c) => c.isrc && c.isrc === t.isrc) || null;
 };
 

@@ -137,6 +137,7 @@ pub async fn login(app: &AppHandle, st: &AppState) -> Result<Status, String> {
 
 pub fn logout(st: &AppState) {
     st.tokens.set("spotify", None);
+    *FOLLOWED.lock().unwrap() = None;
 }
 
 async fn access_token(st: &AppState) -> Result<String, String> {
@@ -530,9 +531,11 @@ static BACKGROUND_NEXT: std::sync::Mutex<Option<std::time::Instant>> = std::sync
 /// limit), shared by every developer app on your account, and doesn't say how big it is. Using it
 /// up locks Tempo out for about a day, however slowly the requests came. So background work gets
 /// at most this many requests in any 24 hours...
-pub const BACKGROUND_PER_DAY: usize = 100;
+/// (Lockouts came after about 1,270 requests one day and about 400 the next, so the allowance
+/// isn't simply a fixed number a day; Tempo stays well under the lower one.)
+pub const BACKGROUND_PER_DAY: usize = 50;
 /// ...and stops altogether once Tempo has made this many in 24 hours, leaving the rest for you.
-const ALL_PER_DAY: usize = 500;
+const ALL_PER_DAY: usize = 250;
 const DAY_MS: u64 = 86_400_000;
 
 /// When requests were made in the last 24 hours (ms), all of them and background work's.
@@ -716,13 +719,25 @@ pub async fn set_following(st: &AppState, id: &str, follow: bool) -> Result<(), 
         return Err("Reconnect Spotify once (Settings → Spotify) so Tempo is allowed to follow artists for you.".into());
     }
     let method = if follow { reqwest::Method::PUT } else { reqwest::Method::DELETE };
-    api(st, method, "/me/library", &[("uris", uri)], None).await.map(|_| ())
+    api(st, method, "/me/library", &[("uris", uri)], None).await?;
+    *FOLLOWED.lock().unwrap() = None; // the list changed
+    Ok(())
 }
+
+/// Who you follow, kept for a few hours: Release Radar, Coming soon and the Following page all
+/// need it, and it's several requests each time.
+static FOLLOWED: std::sync::Mutex<Option<(u64, Vec<Value>)>> = std::sync::Mutex::new(None);
+const FOLLOWED_TTL_MS: u64 = 6 * 3_600_000;
 
 /// The artists you follow on Spotify (up to 500), newest first as Spotify lists them.
 pub async fn followed_artists(st: &AppState) -> Result<Vec<Value>, String> {
     if !st.tokens.get("spotify").is_some_and(|t| has_scope(&t, "user-follow-read")) {
         return Err("Reconnect Spotify once (Settings → Spotify) so Tempo can see the artists you follow.".into());
+    }
+    if let Some((at, list)) = FOLLOWED.lock().unwrap().as_ref() {
+        if now_ms().saturating_sub(*at) < FOLLOWED_TTL_MS {
+            return Ok(list.clone());
+        }
     }
     let mut out = vec![];
     let mut after: Option<String> = None;
@@ -746,6 +761,7 @@ pub async fn followed_artists(st: &AppState) -> Result<Vec<Value>, String> {
             break;
         }
     }
+    *FOLLOWED.lock().unwrap() = Some((now_ms(), out.clone()));
     Ok(out)
 }
 

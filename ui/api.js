@@ -7,19 +7,60 @@ const invoke = (cmd, args) => T.core.invoke(cmd, args).catch((e) => {
 export const listen = (event, cb) => T.event.listen(event, (e) => cb(e.payload));
 export const coverUrl = (file) => (file ? T.core.convertFileSrc(file, 'cover') : '');
 
-// Artist and album pages are expensive for Spotify (a dozen calls) and rarely change: keep them for
-// a few minutes so Back and revisits are instant and don't eat into rate limits.
+// Artist and album pages are expensive for Spotify (up to a dozen requests, and Spotify's daily
+// allowance for apps like Tempo is small) and rarely change: keep them so Back and revisits are
+// instant. Spotify's for hours, SoundCloud's for a few minutes.
 const cache = new Map();
 const TTL = 5 * 60 * 1000;
-function cached(key, fn) {
+const SPOTIFY_PAGE_TTL = 6 * 60 * 60 * 1000;
+function cached(key, fn, ttl = TTL) {
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < TTL) return hit.value;
+  if (hit && Date.now() - hit.at < ttl) return hit.value;
   const value = fn();
   cache.set(key, { at: Date.now(), value });
   value.catch(() => cache.delete(key)); // don't keep failures
   if (cache.size > 200) cache.delete(cache.keys().next().value);
   return value;
 }
+
+/**
+ * Pages of a long Spotify list (Liked Songs, a playlist), kept so opening it again, or All likes,
+ * doesn't fetch every page again. Opening it fetches the first page; if that's unchanged, the
+ * rest are reused (for up to a few hours). Liking or adding a song here starts afresh.
+ */
+function pagedList(fresh, maxAge) {
+  const lists = new Map(); // key -> { at, first: ids of page 1, pages: Map(cursor -> page) }
+  const ids = (p) => p.tracks.map((t) => t.id).join(',');
+  const copy = (p) => ({ ...p, tracks: p.tracks.slice() });
+  return {
+    async get(key, cursor, load) {
+      let l = lists.get(key);
+      const c = cursor ?? '';
+      if (c === '') {
+        if (l && Date.now() - l.checked < fresh) return copy(l.pages.get(''));
+        const page = await load(cursor);
+        if (!l || l.first !== ids(page) || Date.now() - l.at > maxAge) {
+          l = { at: Date.now(), first: ids(page), pages: new Map() };
+          lists.set(key, l);
+          if (lists.size > 30) lists.delete(lists.keys().next().value);
+        }
+        l.checked = Date.now();
+        l.pages.set('', page);
+        return copy(page);
+      }
+      const k = JSON.stringify(c);
+      if (l?.pages.has(k)) return copy(l.pages.get(k));
+      const page = await load(cursor);
+      if (l && lists.get(key) === l) l.pages.set(k, page);
+      return copy(page);
+    },
+    forget(key) {
+      lists.delete(key);
+    }
+  };
+}
+const savedPages = pagedList(10 * 60 * 1000, 6 * 60 * 60 * 1000);
+const playlistPages = pagedList(10 * 60 * 1000, 6 * 60 * 60 * 1000);
 
 export const api = {
   settings: {
@@ -47,9 +88,9 @@ export const api = {
     status: () => invoke('sp_status'),
     login: () => invoke('sp_login'),
     logout: () => invoke('sp_logout'),
-    saved: (cursor) => invoke('sp_saved', { cursor }),
+    saved: (cursor) => savedPages.get('', cursor, (c) => invoke('sp_saved', { cursor: c })),
     playlists: () => invoke('sp_playlists'),
-    playlist: (id, cursor) => invoke('sp_playlist', { id, cursor }),
+    playlist: (id, cursor) => playlistPages.get(id, cursor, (c) => invoke('sp_playlist', { id, cursor: c })),
     search: (q, cursor) => invoke('sp_search', { q, cursor }),
     devices: () => invoke('sp_devices'),
     play: (deviceId, uris, positionMs = 0) => invoke('sp_play', { deviceId, uris, positionMs }),
@@ -62,8 +103,8 @@ export const api = {
     volume: (percent, deviceId) => invoke('sp_volume', { percent: Math.round(percent), deviceId }),
     state: () => invoke('sp_state'),
     token: () => invoke('sp_token'),
-    artist: (id) => cached(`sp:${id}`, () => invoke('sp_artist', { id })),
-    album: (id, cursor) => cached(`spa:${id}:${cursor ?? ''}`, () => invoke('sp_album', { id, cursor })),
+    artist: (id) => cached(`sp:${id}`, () => invoke('sp_artist', { id }), SPOTIFY_PAGE_TTL),
+    album: (id, cursor) => cached(`spa:${id}:${cursor ?? ''}`, () => invoke('sp_album', { id, cursor }), SPOTIFY_PAGE_TTL),
     moreLike: (artistIds) => invoke('sp_more_like', { artistIds })
   },
 
@@ -107,12 +148,12 @@ export const api = {
   },
 
   playlists: {
-    add: (source, id, tracks) => invoke('playlist_add', { source, id, tracks })
+    add: (source, id, tracks) => invoke('playlist_add', { source, id, tracks }).finally(() => playlistPages.forget(id))
   },
 
   likes: {
     status: (source, id) => invoke('like_status', { source, id }),
-    set: (source, id, liked) => invoke('like_set', { source, id, liked })
+    set: (source, id, liked) => invoke('like_set', { source, id, liked }).finally(() => source === 'spotify' && savedPages.forget(''))
   },
 
   media: {

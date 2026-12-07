@@ -365,6 +365,11 @@ export class Player extends EventTarget {
     else if (this.mode === 'engine') api.engine.seek(sec);
     this._setClock(sec);
     this._emitTime(sec, this.duration);
+    // The next look at Spotify (and the end of the song) moved with the seek.
+    if (this.mode === 'spotify' && this._sp?.saw && this.playing) {
+      const d = this._spPollDelay(this._sp);
+      if (d != null) this._spPoll(d);
+    }
   }
 
   setVolume(v) {
@@ -377,7 +382,7 @@ export class Player extends EventTarget {
       if (this.mode === 'spotify' && this._inAppActive()) this.inApp.setVolume(v);
       else if (this.mode === 'spotify' && this._sp) this._spotifyVolume(this._sp.deviceId);
       else api.engine.volume(v).catch(() => {});
-    }, viaApp ? 500 : 120);
+    }, viaApp ? 900 : 120);
     this._emit('volume');
   }
 
@@ -568,6 +573,15 @@ export class Player extends EventTarget {
       } catch (e) {
         console.warn('spotify poll', e);
         if (/too many requests|daily allowance/i.test(e?.message || '')) return this._spPoll(60_000);
+      }
+      // The last look, 2 seconds before the end, says exactly how long is left: move on then,
+      // without looking again every second until Spotify says it's done (that was 3 or 4 requests
+      // a song). Whatever the Spotify app starts by itself in that moment is replaced.
+      const left = this.duration ? this.duration - this.livePosition() : Infinity;
+      if (sp === this._sp && sp.saw && this.playing && !sp.context && !(this._inAppActive() && !sp.context) && left <= 3) {
+        clearTimeout(this._spTimer);
+        this._spTimer = setTimeout(() => sp === this._sp && this.mode === 'spotify' && this.playing && this.next(true), Math.max(0, left) * 1000 + 500);
+        return;
       }
       const next = this._spPollDelay(sp);
       if (next != null) this._spPoll(next);

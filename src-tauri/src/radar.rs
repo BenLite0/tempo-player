@@ -32,6 +32,9 @@ const AHEAD_DAYS: i64 = 90;
 /// Each followed Spotify artist is checked every other day: most artists release rarely, and
 /// Spotify's limit for apps like Tempo is low.
 const ARTIST_EVERY: u64 = 44 * HOUR;
+/// Albums come out far less often than singles (and usually after one), so an artist's albums are
+/// looked at on every third check. That makes a check usually 1 request instead of 2.
+const ALBUMS_EVERY: u64 = 5 * 24 * HOUR;
 const FEED_EVERY: u64 = 6 * HOUR;
 const UPCOMING_EVERY: u64 = 20 * HOUR;
 /// Between MusicBrainz lookups. (Spotify requests are paced by `spotify::background_turn`.)
@@ -487,9 +490,12 @@ async fn wait_for_services() {
 }
 
 /// One Spotify artist: their releases from the window, newest first, a few at a time.
-async fn check_artist(st: &AppState, who: &Followed, features: bool) -> Result<Vec<Release>, String> {
+async fn check_artist(st: &AppState, who: &Followed, features: bool, albums: bool) -> Result<Vec<Release>, String> {
     let from = ymd(today() - WINDOW_DAYS);
-    let mut groups = vec!["album", "single"];
+    let mut groups = vec!["single"];
+    if albums {
+        groups.insert(0, "album");
+    }
     if features {
         groups.extend(["appears_on", "compilation"]);
     }
@@ -592,7 +598,9 @@ async fn run(app: &AppHandle) {
                         wait_for_services().await;
                         let key = format!("sp:{}", who.id);
                         let first = !radar.cache.lock().unwrap().checked.contains_key(&key);
-                        match check_artist(&st, who, features).await {
+                        let album_key = format!("spa:{}", who.id);
+                        let albums = first || radar.due(&album_key, ALBUMS_EVERY);
+                        match check_artist(&st, who, features, albums).await {
                             Ok(found) => {
                                 for mut r in found {
                                     // Song lists are filled in on later checks, not the first one (when
@@ -604,6 +612,9 @@ async fn run(app: &AppHandle) {
                                     radar.put(r, first);
                                 }
                                 radar.mark(&key);
+                                if albums {
+                                    radar.mark(&album_key);
+                                }
                             }
                             Err(e) => log::warn!("radar: {}: {e}", who.name),
                         }
