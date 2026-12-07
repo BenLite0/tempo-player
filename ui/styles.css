@@ -220,6 +220,8 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .badge.src.local { color: var(--local); }
 .badge.src.spotify { color: var(--spotify); }
 .badge.src.soundcloud { color: var(--soundcloud); }
+.badge.src.listenbrainz { color: #a98bdc; }
+.tag-credit .badge.src { display: inline-flex; width: 12px; vertical-align: middle; }
 .badge.hq { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .badge.orig { color: var(--soundcloud); border-color: color-mix(in srgb, var(--soundcloud) 35%, transparent); background: color-mix(in srgb, var(--soundcloud) 8%, transparent); }
 .badge.warn { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); }

@@ -190,6 +190,7 @@ document.addEventListener('click', (e) => {
     if (a === 'radar-kind') return setRadarKind(act.dataset.kind);
     if (a === 'radar-features') return toggleRadarFeatures();
     if (a === 'radar-refresh') return refreshRadar();
+    if (a === 'radar-spotify') return checkRadarSpotify();
     if (a === 'mix-rename') return renameMix();
     if (a === 'mix-delete') return deleteMix();
     if (a === 'history-clear') return clearHistory();
@@ -1044,6 +1045,8 @@ function renderSettings() {
       <label class="g-radio"><input type="radio" name="sp-playback" value="app" ${s.spotifyPlayback === 'tempo' && inAppSupported() ? '' : 'checked'}/> <span>Use the Spotify app<small>Lossless, up to 24-bit FLAC. Keep the Spotify app open with Settings → Audio quality → Lossless. Any Spotify Connect device works too.</small></span></label>
       <label class="g-radio${inAppSupported() ? '' : ' disabled'}"><input type="radio" name="sp-playback" value="tempo" ${s.spotifyPlayback === 'tempo' && inAppSupported() ? 'checked' : ''} ${inAppSupported() ? '' : 'disabled'}/> <span>Play inside Tempo<small>${inAppNote(plat)}</small></span></label>
       ${inAppStatusLine()}
+      <label class="toggle" style="margin-top:14px"><input type="checkbox" id="radar-sp-auto" ${s.radarSpotifyAuto ? 'checked' : ''}/> Release Radar checks Spotify by itself</label>
+      <p class="sp-usage">Off: Release Radar shows what ListenBrainz and SoundCloud know, and asks Spotify only when you press <b>Check Spotify</b> on its page. On: it asks about every artist you follow, slowly in the background. Either way at most 50 requests a day, about one per artist.</p>
       <p class="sp-usage" id="sp-usage"></p>
     </div>
 
@@ -1245,6 +1248,7 @@ $('#view-body').addEventListener('change', guard(async (e) => {
     updateDiscord();
   }
   if (id === 'spotify-copy') await saveSettings({ preferSpotifyCopy: e.target.checked });
+  if (id === 'radar-sp-auto') await saveSettings({ radarSpotifyAuto: e.target.checked });
   if (id === 'media-keys') {
     try {
       await saveSettings({ mediaKeysGlobal: e.target.checked });
@@ -2547,8 +2551,10 @@ function blendSection() {
 }
 
 // ---------------------------------------------------------------- release radar
-// New releases from the artists you follow (the last 8 weeks, from Spotify and SoundCloud), and
-// upcoming ones (from ListenBrainz / MusicBrainz). Tempo checks in the background once a day.
+// New releases from the artists you follow (the last 8 weeks) and upcoming ones. Out now comes
+// from ListenBrainz (MusicBrainz data, no Spotify requests) and SoundCloud's feed by themselves;
+// Spotify is asked artist by artist only when you press Check Spotify (or by itself, if you turned
+// that on in Settings → Spotify), since that's what used up Spotify's allowance.
 let radar = null; // what radar_get returned
 let radarKind = 'all';
 let radarHeard = null; // what History says you've played
@@ -2561,7 +2567,8 @@ function radarActions() {
   const features = !!state.settings?.radarFeatures;
   return RADAR_KINDS.map(([k, label]) => `<button class="btn${radarKind === k ? ' on' : ''}" data-action="radar-kind" data-kind="${k}">${label}</button>`).join('') +
     `<button class="btn${features ? ' on' : ''}" data-action="radar-features" title="Also show songs where the artists you follow are featured, and compilations they're on">Include features</button>` +
-    `<button class="btn" data-action="radar-refresh" title="Check everyone again now">Check now</button>`;
+    `<button class="btn" data-action="radar-refresh" title="Look at ListenBrainz and SoundCloud again now">Check now</button>` +
+    (state.sp.connected ? `<button class="btn" data-action="radar-spotify" title="Ask Spotify about the artists you follow, longest-unchecked first (Release Radar asks Spotify at most 50 times a day)">Check Spotify</button>` : '');
 }
 
 function radarView() {
@@ -2625,9 +2632,10 @@ function countdown(ymd) {
   return `In ${Math.round(d / 7)} weeks`;
 }
 
-/** "New", "8 of 10 songs new", or "Played", from History. Nothing when the songs aren't known. */
+/** "New", "8 of 10 songs new", or "Played", from History; when the songs aren't known, "New" for
+ * what turned up since you last looked. */
 function newness(r) {
-  if (!r.tracksKnown || !r.tracks.length) return null;
+  if (!r.tracksKnown || !r.tracks.length) return r.foundAt && r.foundAt > (radar?.seenAt || 0) ? { text: 'New', cls: 'new' } : null;
   const fresh = r.tracks.filter((t) => !heard(t)).length;
   if (fresh === 0) return { text: 'Played', cls: 'played' };
   if (fresh === r.tracks.length) return { text: 'New', cls: 'new' };
@@ -2648,6 +2656,7 @@ function earlierSingles(r) {
 
 /** What clicking a release does: open the album, or play the song. */
 function radarOpen(r) {
+  if (r.source === 'listenbrainz') return { find: true };
   if (r.source === 'spotify') {
     if (r.kind === 'single' && r.tracks.length === 1) return { play: true };
     return { view: { type: 'sp-album', id: r.openId, name: r.title, artwork: r.artwork, kind: r.kind } };
@@ -2661,8 +2670,9 @@ function radarTile(r) {
   const n = newness(r);
   const inc = earlierSingles(r);
   const sub = [KIND_LABEL[r.kind] || 'Release', r.count > 1 ? `${r.count} songs` : '', shortDate(r.date)].filter(Boolean).join(' · ');
-  const attr = how.play ? `data-radar-play="${esc(r.id)}"` : `data-open='${esc(JSON.stringify(how.view))}'`;
-  return `<button class="tile radar-tile" ${attr} title="${esc(`${r.title} · ${r.artist}`)}">
+  const attr = how.play ? `data-radar-play="${esc(r.id)}"` : how.find ? `data-radar-find="${esc(r.id)}"` : `data-open='${esc(JSON.stringify(how.view))}'`;
+  const from = r.source === 'listenbrainz' ? ' · found on ListenBrainz' : '';
+  return `<button class="tile radar-tile" ${attr} title="${esc(`${r.title} · ${r.artist}${from}`)}">
     <div class="tile-art" style="background-image:${cssUrl(r.artwork)}">${r.artwork ? '' : I.disc}
       <span class="badge src ${r.source}"></span>${how.play ? `<span class="tile-play">${I.play}</span>` : ''}</div>
     <div class="tile-title">${esc(r.title)}</div>
@@ -2688,9 +2698,10 @@ function radarGrid() {
   if (!radar) return '';
   const ck = radar.checking;
   const notes = (radar.notes || []).map((n) => `<p class="tag-note">${esc(n)}</p>`).join('');
-  const progress = ck
-    ? `<p class="tag-note">${esc(ck.what)}${ck.total > 1 ? `: ${ck.done} of ${ck.total}` : ''}… This runs slowly in the background (at most one Spotify request every 12 seconds, and 100 a day, about 45 artists) so it never uses up Spotify's daily allowance or gets in the way of playback. Following many artists, the first round takes a few days.</p>`
-    : '';
+  const progress = ck ? `<p class="tag-note">${esc(ck.what)}${ck.total > 1 ? `: ${ck.done} of ${ck.total}` : ''}…</p>` : '';
+  const how = !state.sp.connected || radar.spotifyAuto
+    ? ''
+    : `<p class="tag-note">Out now comes from ListenBrainz and SoundCloud, without asking Spotify. ListenBrainz misses some releases, mostly singles from smaller artists: <b>Check Spotify</b> asks Spotify about the artists you follow, about one request each, up to ${radar.spotifyMax} a day (${radar.spotifyLeft} left right now).</p>`;
   const upcoming = radar.upcoming.filter((u) => kindShown(u.kind) || (radarKind === 'singles' && u.kind === 'single'));
   const releases = radar.releases.filter((r) => kindShown(r.kind) || (radarKind === 'all' && r.kind === 'feature'));
   // Out now, by week: this week, last week, 2 weeks ago…
@@ -2703,7 +2714,7 @@ function radarGrid() {
   const weekName = (w) => (w === 0 ? 'This week' : w === 1 ? 'Last week' : `${w} weeks ago`);
   const section = (title, html, note = '') =>
     `<section class="cards"><h3>${esc(title)}</h3>${note}<div class="card-grid">${html}</div></section>`;
-  let out = notes + progress;
+  let out = notes + progress + how;
   if (upcoming.length) {
     out += section('Coming soon', upcoming.map(upcomingTile).join(''),
       '<p class="tag-note">Upcoming releases MusicBrainz knows about. Not every album is listed ahead of time; everything shows up below once it’s out.</p>');
@@ -2711,10 +2722,10 @@ function radarGrid() {
   out += [...weeks.keys()].sort((a, b) => a - b).map((w) => section(weekName(w), weeks.get(w).map(radarTile).join(''))).join('');
   if (!upcoming.length && !releases.length) {
     out += ck
-      ? `<div class="empty">${I.radar}<h3>Looking for new releases…</h3><p>Tempo checks slowly so it never uses up Spotify's limit: about 20 minutes for every 50 artists you follow, the first time. Releases show up as they're found.</p></div>`
+      ? `<div class="empty">${I.radar}<h3>Looking for new releases…</h3><p>Releases show up as they're found.</p></div>`
       : `<div class="empty">${I.radar}<h3>Nothing new in the last ${Math.round((radar.windowDays || 56) / 7)} weeks</h3><p>Follow artists on Spotify or SoundCloud (open an artist and press <b>Follow</b>) and their new releases show up here.</p></div>`;
   }
-  if (upcoming.length) out += `<p class="tag-credit">Upcoming releases from <a data-href="https://listenbrainz.org/explore/fresh-releases/">ListenBrainz</a> (MusicBrainz data).</p>`;
+  if (upcoming.length || releases.some((r) => r.source === 'listenbrainz')) out += `<p class="tag-credit">Releases marked <span class="badge src listenbrainz"></span> and upcoming ones from <a data-href="https://listenbrainz.org/explore/fresh-releases/">ListenBrainz</a> (MusicBrainz data).</p>`;
   return out;
 }
 
@@ -2731,6 +2742,32 @@ const toggleRadarFeatures = guard(async () => {
   $('[data-action="radar-features"]')?.classList.toggle('on', on);
   await redrawRadar();
   if (on) toast('Looking for features too. This takes a few minutes in the background.', { ms: 3500 });
+});
+
+const checkRadarSpotify = guard(async () => {
+  const left = radar?.spotifyLeft ?? 1;
+  if (left < 3) return toast(`Release Radar has used its ${radar.spotifyMax} Spotify requests for the last 24 hours. Try again later.`, { ms: 4000 });
+  await api.radar.checkSpotify();
+  toast(`Asking Spotify about the artists you follow (up to ${left} requests)…`, { ms: 3000 });
+  await redrawRadar();
+});
+
+/** A release ListenBrainz listed: find it on Spotify (one search) or SoundCloud and open it. */
+const findRadarRelease = guard(async (r) => {
+  const main = splitArtists(r.artist)[0] || r.artist || '';
+  const want = norm(r.title);
+  if (state.sp.connected) {
+    const res = await api.spotify.search(`album:"${r.title.replace(/"/g, '')}" artist:"${main.replace(/"/g, '')}"`).catch(() => ({ tracks: [] }));
+    const hit = res.tracks.find((x) => x.albumId && norm(x.album) === want) || res.tracks.find((x) => x.albumId && norm(x.title) === want);
+    if (hit) return go({ type: 'sp-album', id: hit.albumId, name: hit.album, artwork: hit.artwork || r.artwork });
+  }
+  if (scAvailable()) {
+    const res = await api.soundcloud.search(`${main} ${r.title}`).catch(() => ({ tracks: [] }));
+    const hit = res.tracks.find((x) => norm(x.title).includes(want) && isPlayable(x));
+    if (hit) return playFrom([hit], 0);
+  }
+  toast(`Couldn't find “${r.title}” on Spotify or SoundCloud yet. Opening it on MusicBrainz.`, { ms: 3500 });
+  api.openUrl(r.link);
 });
 
 const refreshRadar = guard(async () => {
@@ -2765,6 +2802,12 @@ listen('radar://update', () => {
 });
 
 $('#view-extra').addEventListener('click', (e) => {
+  const find = e.target.closest('[data-radar-find]');
+  if (find && radar) {
+    const r = radar.releases.find((x) => x.id === find.dataset.radarFind);
+    if (r) findRadarRelease(r);
+    return;
+  }
   const el = e.target.closest('[data-radar-play]');
   if (!el || !radar) return;
   const r = radar.releases.find((x) => x.id === el.dataset.radarPlay);

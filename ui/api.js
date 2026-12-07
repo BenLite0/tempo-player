@@ -188,7 +188,8 @@ export const api = {
   radar: {
     get: (check = false) => invoke('radar_get', { check }),
     seen: () => invoke('radar_seen'),
-    refresh: () => invoke('radar_refresh')
+    refresh: () => invoke('radar_refresh'),
+    checkSpotify: () => invoke('radar_check_spotify')
   },
 
   follows: {

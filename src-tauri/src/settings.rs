@@ -67,6 +67,9 @@ pub struct Settings {
     pub discord_join_button: bool,
     /// Release Radar also shows songs where the artists you follow are featured, and compilations.
     pub radar_features: bool,
+    /// Release Radar asks Spotify about each artist you follow by itself, in the background. Off:
+    /// it shows what ListenBrainz knows, and asks Spotify only when you press "Check Spotify".
+    pub radar_spotify_auto: bool,
     /// Look for a new version of Tempo at launch and every few hours.
     pub auto_update_check: bool,
     /// Colour theme: "ember-dark", "ember-light", "blossom-light", "blossom-dark", "liquid-glass" or "liquid-glass-light".
@@ -121,6 +124,7 @@ impl Default for Settings {
             discord_listening_time: true,
             discord_join_button: true,
             radar_features: false,
+            radar_spotify_auto: false,
             auto_update_check: true,
             theme: "ember-dark".into(),
             system_title_bar: false,

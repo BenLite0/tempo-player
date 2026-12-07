@@ -1,16 +1,19 @@
 //! Release Radar: what the artists you follow have put out lately, and what's coming.
 //!
-//! - Out now: the last 8 weeks of releases from the artists you follow on Spotify (their albums
-//!   and singles, plus features and compilations if you ask for them) and new uploads from the
-//!   people you follow on SoundCloud. Straight from the services, so nothing depends on
-//!   MusicBrainz knowing about it.
-//! - Coming soon: upcoming albums, EPs and singles from ListenBrainz's list of fresh releases
-//!   (MusicBrainz data, free, no account), up to 90 days ahead, for the artists you follow.
-//!   Volunteers add these, so big announced albums usually show up and smaller artists often don't.
+//! - Out now: the last 8 weeks of releases from the artists you follow.
+//!   - ListenBrainz's list of fresh releases (MusicBrainz data, free, no account, no Spotify
+//!     requests), matched to everyone you follow. Volunteers add these, so it misses some,
+//!     mostly singles from smaller artists.
+//!   - Spotify, artist by artist (their albums and singles, plus features and compilations if you
+//!     ask for them): only when you press "Check Spotify", within Release Radar's share of
+//!     Spotify's small daily allowance, or by itself in the background if you turn that on.
+//!     Spotify has no "new from who I follow" list for apps like Tempo, so it's a request or two
+//!     per artist, and artist pages seem to have their own, smaller allowance.
+//!   - New uploads from the people you follow on SoundCloud (one feed).
+//! - Coming soon: the same ListenBrainz list, up to 90 days ahead.
 //!
-//! Checked slowly in the background, once a day, so it never gets in the way of playback: one
-//! artist every couple of seconds, waiting whenever a service asks Tempo to slow down. Saved in
-//! `radar.json`.
+//! Checked slowly, so it never gets in the way of playback, waiting whenever a service asks Tempo
+//! to slow down. Saved in `radar.json`.
 use crate::settings::{now_ms, write_atomic};
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
@@ -36,7 +39,14 @@ const ARTIST_EVERY: u64 = 44 * HOUR;
 /// looked at on every third check. That makes a check usually 1 request instead of 2.
 const ALBUMS_EVERY: u64 = 5 * 24 * HOUR;
 const FEED_EVERY: u64 = 6 * HOUR;
-const UPCOMING_EVERY: u64 = 20 * HOUR;
+/// ListenBrainz's list (Out now and Coming soon): one request, so it's checked often.
+const UPCOMING_EVERY: u64 = 6 * HOUR;
+/// Who you follow on Spotify is looked up again once a day (a few requests).
+const FOLLOWING_EVERY: u64 = 24 * HOUR;
+/// "Check Spotify" skips artists checked less than this long ago.
+const MANUAL_EVERY: u64 = 20 * HOUR;
+/// Between Spotify requests when you pressed "Check Spotify" (in the background: 12 s).
+const MANUAL_GAP: Duration = Duration::from_secs(3);
 /// Between MusicBrainz lookups. (Spotify requests are paced by `spotify::background_turn`.)
 const GAP: Duration = Duration::from_secs(2);
 /// How many SoundCloud follows (most recent first) get looked up on MusicBrainz for Coming soon.
@@ -129,6 +139,8 @@ pub struct Radar {
     progress: Mutex<Option<(usize, usize, String)>>,
     /// Why something couldn't be checked, by what ("spotify", "soundcloud", "upcoming").
     notes: Mutex<HashMap<&'static str, String>>,
+    /// "Check Spotify" was pressed: the next run asks Spotify.
+    manual: AtomicBool,
 }
 
 // ---------------------------------------------------------------- dates
@@ -362,7 +374,14 @@ impl Radar {
     pub fn open(data_dir: &Path) -> Self {
         let path = data_dir.join("radar.json");
         let cache = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Self { path, cache: Mutex::new(cache), running: AtomicBool::new(false), progress: Mutex::new(None), notes: Mutex::new(HashMap::new()) }
+        Self {
+            path,
+            cache: Mutex::new(cache),
+            running: AtomicBool::new(false),
+            progress: Mutex::new(None),
+            notes: Mutex::new(HashMap::new()),
+            manual: AtomicBool::new(false),
+        }
     }
 
     fn save(&self) {
@@ -427,11 +446,20 @@ impl Radar {
         let c = self.cache.lock().unwrap();
         let from = ymd(today() - WINDOW_DAYS);
         let now = ymd(today());
+        // A release ListenBrainz listed that Spotify or SoundCloud also found shows once, as theirs
+        // (it plays from there and says how many songs it has).
+        let from_services: HashSet<(String, String)> = c
+            .releases
+            .values()
+            .filter(|r| r.source != "listenbrainz")
+            .map(|r| (r.followed.name.to_lowercase(), loose(&r.title)))
+            .collect();
         let mut releases: Vec<&Release> = c
             .releases
             .values()
             .filter(|r| r.date >= from && r.date <= now)
             .filter(|r| features || !matches!(r.kind.as_str(), "feature" | "compilation"))
+            .filter(|r| r.source != "listenbrainz" || !from_services.contains(&(r.followed.name.to_lowercase(), loose(&r.title))))
             .collect();
         releases.sort_by(|a, b| b.date.cmp(&a.date).then(b.found_at.cmp(&a.found_at)).then(a.artist.cmp(&b.artist)));
         // Coming soon drops an album once it's out on Spotify or SoundCloud (same artist and title).
@@ -451,6 +479,8 @@ impl Radar {
             "checkedAt": c.checked.values().max(),
             "seenAt": c.seen_at,
             "windowDays": WINDOW_DAYS,
+            "spotifyLeft": crate::spotify::background_left(),
+            "spotifyMax": crate::spotify::BACKGROUND_PER_DAY,
             "notes": self.notes.lock().unwrap().values().cloned().collect::<Vec<_>>(),
         })
     }
@@ -476,6 +506,16 @@ impl Radar {
         self.cache.lock().unwrap().followed.iter().map(|f| (f.source.clone(), f.id.clone())).collect()
     }
 
+    /// "Check Spotify" was pressed.
+    pub fn want_spotify(&self) {
+        self.manual.store(true, Ordering::SeqCst);
+    }
+
+    /// When an artist was last checked on Spotify (0: never).
+    fn checked_at(&self, key: &str) -> u64 {
+        self.cache.lock().unwrap().checked.get(key).copied().unwrap_or(0)
+    }
+
     /// Check everything again now.
     pub fn reset(&self) {
         self.cache.lock().unwrap().checked.clear();
@@ -490,7 +530,7 @@ async fn wait_for_services() {
 }
 
 /// One Spotify artist: their releases from the window, newest first, a few at a time.
-async fn check_artist(st: &AppState, who: &Followed, features: bool, albums: bool) -> Result<Vec<Release>, String> {
+async fn check_artist(st: &AppState, who: &Followed, features: bool, albums: bool, gap: Duration) -> Result<Vec<Release>, String> {
     let from = ymd(today() - WINDOW_DAYS);
     let mut groups = vec!["single"];
     if albums {
@@ -503,7 +543,7 @@ async fn check_artist(st: &AppState, who: &Followed, features: bool, albums: boo
     for g in groups {
         let mut offset = 0;
         for _ in 0..MAX_PAGES {
-            crate::spotify::background_turn().await;
+            crate::spotify::background_turn_every(gap).await;
             let v = crate::spotify::artist_releases(st, &who.id, g, offset).await?;
             let items = v["items"].as_array().cloned().unwrap_or_default();
             let mut older = false;
@@ -523,15 +563,44 @@ async fn check_artist(st: &AppState, who: &Followed, features: bool, albums: boo
     Ok(out)
 }
 
-/// The songs on a Spotify release (for "8 of 10 songs new" and playing a single from its card).
-async fn fill_tracks(st: &AppState, r: &mut Release) {
-    if r.tracks_known || r.source != "spotify" || matches!(r.kind.as_str(), "feature" | "compilation") {
-        return;
+/// Who you follow on Spotify: from the last look if it's less than a day old (it's several
+/// requests), else asked again.
+async fn spotify_follows(st: &AppState, radar: &Radar) -> Result<Vec<Followed>, String> {
+    let saved: Vec<Followed> = radar.cache.lock().unwrap().followed.iter().filter(|f| f.source == "spotify").cloned().collect();
+    if !saved.is_empty() && !radar.due("following", FOLLOWING_EVERY) {
+        return Ok(saved);
     }
-    crate::spotify::background_turn().await;
-    if let Ok(v) = crate::spotify::album(st, &r.open_id, None).await {
-        r.tracks = v["tracks"].as_array().cloned().unwrap_or_default();
-        r.tracks_known = true;
+    let list = crate::spotify::followed_artists(st).await?;
+    let out: Vec<Followed> = list
+        .iter()
+        .filter_map(|a| Some(Followed { source: "spotify".into(), id: a["id"].as_str()?.to_string(), name: a["name"].as_str().unwrap_or_default().to_string() }))
+        .collect();
+    {
+        let mut c = radar.cache.lock().unwrap();
+        c.followed.retain(|f| f.source != "spotify");
+        c.followed.extend(out.iter().cloned());
+    }
+    radar.mark("following");
+    Ok(out)
+}
+
+/// A release out now that ListenBrainz listed for someone you follow.
+fn lb_release(u: Upcoming) -> Release {
+    Release {
+        id: format!("mb:{}", u.id),
+        source: "listenbrainz".into(),
+        kind: u.kind,
+        title: u.title,
+        artist: u.artist,
+        date: u.date,
+        artwork: u.artwork,
+        link: u.link,
+        open_id: u.id,
+        count: 0,
+        tracks: vec![],
+        tracks_known: false,
+        followed: u.followed,
+        found_at: 0,
     }
 }
 
@@ -560,76 +629,80 @@ async fn run(app: &AppHandle) {
         "spotify-scope",
         (sp_connected && !sp_on).then(|| "Reconnect Spotify once (Settings → Spotify) so Tempo can see the artists you follow.".to_string()),
     );
-    if sp_on && radar.due("sp:all", ARTIST_EVERY) {
-        {
-            crate::spotify::background_turn().await;
-            match crate::spotify::followed_artists(&st).await {
-                Ok(list) => {
-                    radar.note("spotify", None);
-                    followed = list
-                        .iter()
-                        .filter_map(|a| Some(Followed { source: "spotify".into(), id: a["id"].as_str()?.to_string(), name: a["name"].as_str().unwrap_or_default().to_string() }))
-                        .collect();
-                    // Unfollowed artists drop out.
-                    let ids: HashSet<&str> = followed.iter().map(|f| f.id.as_str()).collect();
-                    radar.cache.lock().unwrap().releases.retain(|_, r| r.source != "spotify" || ids.contains(r.followed.id.as_str()));
-                    let todo: Vec<&Followed> = followed.iter().filter(|f| radar.due(&format!("sp:{}", f.id), ARTIST_EVERY)).collect();
-                    let total = todo.len();
-                    let mut finished = true;
-                    for (i, who) in todo.into_iter().enumerate() {
-                        // Spotify's daily allowance comes first: once background work's share is
-                        // used, the round stops for today and carries on in a later run (each artist
-                        // keeps its own time), so SoundCloud and Coming soon below still get checked.
-                        // An artist takes 2 requests, or a few more with new releases: stop while
-                        // there's room for a whole one, rather than wait halfway through it.
-                        if crate::spotify::background_left() < 4 {
-                            let done = followed.len().saturating_sub(total - i);
-                            radar.note(
-                                "spotify-pace",
-                                Some(format!(
-                                    "Checked {done} of the {} artists you follow on Spotify so far. The rest follow over the next days, within Spotify's daily allowance.",
-                                    followed.len()
-                                )),
-                            );
-                            finished = false;
-                            break;
-                        }
-                        radar.set_progress(app, Some((i, total, "Checking the artists you follow on Spotify")));
-                        wait_for_services().await;
-                        let key = format!("sp:{}", who.id);
-                        let first = !radar.cache.lock().unwrap().checked.contains_key(&key);
-                        let album_key = format!("spa:{}", who.id);
-                        let albums = first || radar.due(&album_key, ALBUMS_EVERY);
-                        match check_artist(&st, who, features, albums).await {
-                            Ok(found) => {
-                                for mut r in found {
-                                    // Song lists are filled in on later checks, not the first one (when
-                                    // up to 8 weeks of releases arrive at once), to spare requests.
-                                    let known = radar.cache.lock().unwrap().releases.get(&r.id).is_some_and(|x| x.tracks_known);
-                                    if !known && !first {
-                                        fill_tracks(&st, &mut r).await;
-                                    }
-                                    radar.put(r, first);
-                                }
-                                radar.mark(&key);
-                                if albums {
-                                    radar.mark(&album_key);
-                                }
+    // Asking Spotify about each artist: when you pressed "Check Spotify", or by itself if you
+    // turned that on. Either way within Release Radar's share of Spotify's daily allowance.
+    let manual = radar.manual.swap(false, Ordering::SeqCst);
+    let auto = st.settings().radar_spotify_auto;
+    if sp_on && (manual || (auto && radar.due("sp:all", ARTIST_EVERY))) {
+        match spotify_follows(&st, radar).await {
+            Ok(list) => {
+                radar.note("spotify", None);
+                followed = list;
+                // Unfollowed artists drop out.
+                let ids: HashSet<&str> = followed.iter().map(|f| f.id.as_str()).collect();
+                radar.cache.lock().unwrap().releases.retain(|_, r| r.source != "spotify" || ids.contains(r.followed.id.as_str()));
+                // Longest-unchecked first, so pressing the button again carries on from there.
+                let every = if manual { MANUAL_EVERY } else { ARTIST_EVERY };
+                let mut todo: Vec<&Followed> = followed.iter().filter(|f| radar.due(&format!("sp:{}", f.id), every)).collect();
+                todo.sort_by_key(|f| radar.checked_at(&format!("sp:{}", f.id)));
+                let gap = if manual { MANUAL_GAP } else { Duration::from_secs(12) };
+                let total = todo.len();
+                let mut checked = 0;
+                let mut finished = true;
+                for (i, who) in todo.into_iter().enumerate() {
+                    // An artist takes 1 request (2 when their albums are due): stop while there's
+                    // room for a whole one. The rest carry on next time.
+                    if crate::spotify::background_left() < 3 {
+                        finished = false;
+                        break;
+                    }
+                    radar.set_progress(app, Some((i, total, "Checking the artists you follow on Spotify")));
+                    wait_for_services().await;
+                    let key = format!("sp:{}", who.id);
+                    let first = !radar.cache.lock().unwrap().checked.contains_key(&key);
+                    let album_key = format!("spa:{}", who.id);
+                    let albums = first || radar.due(&album_key, ALBUMS_EVERY);
+                    match check_artist(&st, who, features, albums, gap).await {
+                        Ok(found) => {
+                            for r in found {
+                                radar.put(r, first);
                             }
-                            Err(e) => log::warn!("radar: {}: {e}", who.name),
+                            radar.mark(&key);
+                            if albums {
+                                radar.mark(&album_key);
+                            }
+                            checked += 1;
                         }
-                        if i % 10 == 9 {
-                            radar.save();
+                        Err(e) => {
+                            log::warn!("radar: {}: {e}", who.name);
+                            if crate::spotify::busy() {
+                                finished = false;
+                                break; // Spotify asked Tempo to wait: no point trying the rest
+                            }
                         }
                     }
-                    if finished {
-                        radar.note("spotify-pace", None);
-                        radar.mark("sp:all");
+                    if i % 10 == 9 {
+                        radar.save();
                     }
-                    radar.save();
                 }
-                Err(e) => radar.note("spotify", Some(e)),
+                let never = followed.iter().filter(|f| radar.checked_at(&format!("sp:{}", f.id)) == 0).count();
+                radar.note(
+                    "spotify-pace",
+                    (!finished).then(|| {
+                        format!(
+                            "Checked {checked} artists on Spotify this time{}. Release Radar asks Spotify at most {} times a day, so the rest wait for {}.",
+                            if never > 0 { format!(" ({never} of the {} you follow not yet)", followed.len()) } else { String::new() },
+                            crate::spotify::BACKGROUND_PER_DAY,
+                            if auto { "the next days" } else { "another press of Check Spotify, once there's room again" }
+                        )
+                    }),
+                );
+                if finished && auto {
+                    radar.mark("sp:all");
+                }
+                radar.save();
             }
+            Err(e) => radar.note("spotify", Some(e)),
         }
     }
 
@@ -663,12 +736,9 @@ async fn run(app: &AppHandle) {
     if (sp_on || sc_on) && radar.due("upcoming", UPCOMING_EVERY) {
         radar.set_progress(app, Some((0, 1, "Looking for upcoming releases")));
         if followed.is_empty() && sp_on {
-            crate::spotify::background_turn().await;
-            if let Ok(list) = crate::spotify::followed_artists(&st).await {
-                followed = list
-                    .iter()
-                    .filter_map(|a| Some(Followed { source: "spotify".into(), id: a["id"].as_str()?.to_string(), name: a["name"].as_str().unwrap_or_default().to_string() }))
-                    .collect();
+            match spotify_follows(&st, radar).await {
+                Ok(list) => followed = list,
+                Err(e) => log::warn!("radar: Spotify follows: {e}"),
             }
         }
         match fetch_fresh(&st).await {
@@ -711,8 +781,20 @@ async fn run(app: &AppHandle) {
                     };
                     placed.push((f, mbid));
                 }
-                let matched = match_upcoming(&fresh, &placed);
-                radar.cache.lock().unwrap().upcoming = matched;
+                // Out now and Coming soon from the same list.
+                let today_s = ymd(today());
+                let (out_now, ahead): (Vec<Upcoming>, Vec<Upcoming>) = match_upcoming(&fresh, &placed).into_iter().partition(|u| u.date <= today_s);
+                let first = !radar.cache.lock().unwrap().checked.contains_key("lb-out");
+                {
+                    let mut c = radar.cache.lock().unwrap();
+                    c.upcoming = ahead;
+                    let keep: HashSet<String> = out_now.iter().map(|u| format!("mb:{}", u.id)).collect();
+                    c.releases.retain(|id, r| r.source != "listenbrainz" || keep.contains(id));
+                }
+                for u in out_now {
+                    radar.put(lb_release(u), first);
+                }
+                radar.mark("lb-out");
                 radar.mark("upcoming");
                 radar.note("upcoming", None);
                 radar.save();
@@ -726,12 +808,12 @@ async fn run(app: &AppHandle) {
     radar.set_progress(app, None);
 }
 
-/// Every release MusicBrainz knows of in the next 90 days (one request, a few thousand entries).
+/// Every release MusicBrainz knows of in the last and next 90 days (one request, a few thousand entries).
 async fn fetch_fresh(st: &AppState) -> Result<Vec<Fresh>, String> {
     let res = st
         .http
         .get(format!("{LB}/explore/fresh-releases/"))
-        .query(&[("days", AHEAD_DAYS.to_string()), ("past", "false".into()), ("future", "true".into()), ("sort", "release_date".into())])
+        .query(&[("days", AHEAD_DAYS.to_string()), ("past", "true".into()), ("future", "true".into()), ("sort", "release_date".into())])
         .header(reqwest::header::USER_AGENT, crate::genres::UA)
         .send()
         .await
@@ -753,6 +835,10 @@ pub fn start(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         run(&app).await;
         let st = app.state::<AppState>();
+        // "Check Spotify" pressed while a check was already running: go again for it.
+        while st.radar.manual.load(Ordering::SeqCst) {
+            run(&app).await;
+        }
         st.radar.running.store(false, Ordering::SeqCst);
         let _ = app.emit("radar://update", ());
     });

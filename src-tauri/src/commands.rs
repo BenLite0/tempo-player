@@ -73,6 +73,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
         "discordListeningTime",
         "discordJoinButton",
         "radarFeatures",
+        "radarSpotifyAuto",
         "autoUpdateCheck",
         "theme",
         "systemTitleBar",
@@ -134,7 +135,7 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
             saved.soundcloud_loudness_trim,
         ));
     }
-    if saved.radar_features != before.radar_features {
+    if saved.radar_features != before.radar_features || saved.radar_spotify_auto != before.radar_spotify_auto {
         crate::radar::start(&app);
     }
     let _ = app.emit("settings://changed", ());
@@ -834,6 +835,7 @@ pub fn radar_get(app: AppHandle, state: State<'_, AppState>, check: Option<bool>
     let features = state.settings().radar_features;
     let mut v = state.radar.view(features);
     v["unseen"] = json!(state.radar.unseen(features));
+    v["spotifyAuto"] = json!(state.settings().radar_spotify_auto);
     v
 }
 /// Release Radar was opened: what's there now isn't new anymore.
@@ -845,6 +847,13 @@ pub fn radar_seen(state: State<'_, AppState>) {
 #[tauri::command]
 pub fn radar_refresh(app: AppHandle, state: State<'_, AppState>) {
     state.radar.reset();
+    crate::radar::start(&app);
+}
+/// "Check Spotify": ask Spotify about the artists you follow, longest-unchecked first, within
+/// Release Radar's share of Spotify's daily allowance.
+#[tauri::command]
+pub fn radar_check_spotify(app: AppHandle, state: State<'_, AppState>) {
+    state.radar.want_spotify();
     crate::radar::start(&app);
 }
 

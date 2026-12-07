@@ -633,6 +633,11 @@ pub(crate) fn background_wait() -> Option<std::time::Duration> {
 /// Waits for background work's next turn to ask Spotify something: out any rate limit, within the
 /// daily share, and spaced out.
 pub(crate) async fn background_turn() {
+    background_turn_every(BACKGROUND_GAP).await
+}
+
+/// `background_turn`, spaced `gap` apart (shorter when you asked for it, e.g. "Check Spotify").
+pub(crate) async fn background_turn_every(gap: std::time::Duration) {
     loop {
         if let Some(left) = backoff_left().or_else(background_wait) {
             tokio::time::sleep(left.min(std::time::Duration::from_secs(600))).await;
@@ -642,7 +647,7 @@ pub(crate) async fn background_turn() {
             let mut next = BACKGROUND_NEXT.lock().unwrap();
             let now = std::time::Instant::now();
             let at = next.filter(|t| *t > now).unwrap_or(now);
-            *next = Some(at + BACKGROUND_GAP);
+            *next = Some(at + gap);
             at - now
         };
         tokio::time::sleep(wait).await;

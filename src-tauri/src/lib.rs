@@ -311,6 +311,7 @@ pub fn run() {
             commands::radar_get,
             commands::radar_seen,
             commands::radar_refresh,
+            commands::radar_check_spotify,
             commands::resume_get,
             commands::resume_set,
             commands::like_status,
