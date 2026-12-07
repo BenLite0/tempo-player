@@ -652,7 +652,7 @@ async fn run(app: &AppHandle) {
                 for (i, who) in todo.into_iter().enumerate() {
                     // An artist takes 1 request (2 when their albums are due): stop while there's
                     // room for a whole one. The rest carry on next time.
-                    if crate::spotify::background_left() < 3 {
+                    if crate::spotify::background_left() < 3 || crate::spotify::catalog_blocked() {
                         finished = false;
                         break;
                     }
@@ -675,7 +675,7 @@ async fn run(app: &AppHandle) {
                         }
                         Err(e) => {
                             log::warn!("radar: {}: {e}", who.name);
-                            if crate::spotify::busy() {
+                            if crate::spotify::catalog_blocked() {
                                 finished = false;
                                 break; // Spotify asked Tempo to wait: no point trying the rest
                             }
@@ -686,9 +686,15 @@ async fn run(app: &AppHandle) {
                     }
                 }
                 let never = followed.iter().filter(|f| radar.checked_at(&format!("sp:{}", f.id)) == 0).count();
+                let blocked = crate::spotify::catalog_blocked();
                 radar.note(
                     "spotify-pace",
                     (!finished).then(|| {
+                        if blocked {
+                            return format!(
+                                "Checked {checked} artists on Spotify this time. Spotify asked Tempo to wait before asking about artists again; the rest wait until then."
+                            );
+                        }
                         format!(
                             "Checked {checked} artists on Spotify this time{}. Release Radar asks Spotify at most {} times a day, so the rest wait for {}.",
                             if never > 0 { format!(" ({never} of the {} you follow not yet)", followed.len()) } else { String::new() },

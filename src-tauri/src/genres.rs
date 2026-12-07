@@ -654,8 +654,11 @@ impl Genres {
             let mut img = sc.as_ref().and_then(|h| h.image.clone());
             let mut skipped = false;
             if let (true, Some(id), true) = (img.is_none(), l.spotify.as_deref(), sp_on) {
-                if crate::spotify::try_background_turn().await {
-                    img = crate::spotify::artist_image(st, id).await.ok().flatten();
+                if !crate::spotify::catalog_blocked() && crate::spotify::try_background_turn().await {
+                    match crate::spotify::artist_image(st, id).await {
+                        Ok(found) => img = found,
+                        Err(_) => skipped = true, // try again another day, rather than remember "none"
+                    }
                 } else {
                     skipped = true;
                 }

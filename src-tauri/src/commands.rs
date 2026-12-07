@@ -836,6 +836,7 @@ pub fn radar_get(app: AppHandle, state: State<'_, AppState>, check: Option<bool>
     let mut v = state.radar.view(features);
     v["unseen"] = json!(state.radar.unseen(features));
     v["spotifyAuto"] = json!(state.settings().radar_spotify_auto);
+    v["artistsWaitMin"] = crate::spotify::usage()["artistsWaitMin"].clone();
     v
 }
 /// Release Radar was opened: what's there now isn't new anymore.

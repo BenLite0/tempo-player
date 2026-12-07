@@ -917,6 +917,7 @@ function setGlassArt(url) {
   img.src = url;
 }
 
+const hoursOrMin = (m) => (m >= 90 ? `${Math.ceil(m / 60)} hours` : `${m} minutes`);
 /** Settings → Spotify: how much of Spotify's daily allowance Tempo has used. */
 async function fillSpotifyUsage() {
   const u = await api.spotify.usage().catch(() => null);
@@ -925,6 +926,7 @@ async function fillSpotifyUsage() {
   const bg = `${u.background} of them in the background (at most ${u.backgroundMax} a day)`;
   el.innerHTML = `Tempo asked Spotify ${u.day} ${u.day === 1 ? 'time' : 'times'} in the last 24 hours, ${bg}. ` +
     (u.waitMin ? `<b>Spotify asked Tempo to wait about ${u.waitMin >= 90 ? `${Math.ceil(u.waitMin / 60)} hours` : `${u.waitMin} minutes`}.</b> ` : '') +
+    (u.artistsWaitMin && !u.waitMin ? `<b>Spotify asked Tempo to wait about ${hoursOrMin(u.artistsWaitMin)} before opening artist and album pages again</b> (they seem to have a small allowance of their own); playing, search and your likes still work. ` : '') +
     (u.backgroundPausedMin && !u.waitMin ? 'Background work (Release Radar, genre pictures) is paused for today to leave the rest for you. ' : '') +
     'Spotify gives apps like Tempo a daily allowance it doesn’t publish, shared by all the developer apps on your Spotify account; using it up locks Tempo out for about a day.';
 }
@@ -2746,6 +2748,7 @@ const toggleRadarFeatures = guard(async () => {
 
 const checkRadarSpotify = guard(async () => {
   const left = radar?.spotifyLeft ?? 1;
+  if (radar?.artistsWaitMin) return toast(`Spotify asked Tempo to wait about ${hoursOrMin(radar.artistsWaitMin)} before asking about artists again.`, { ms: 4000 });
   if (left < 3) return toast(`Release Radar has used its ${radar.spotifyMax} Spotify requests for the last 24 hours. Try again later.`, { ms: 4000 });
   await api.radar.checkSpotify();
   toast(`Asking Spotify about the artists you follow (up to ${left} requests)…`, { ms: 3000 });

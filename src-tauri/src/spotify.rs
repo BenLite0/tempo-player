@@ -170,6 +170,11 @@ async fn api(
     if let Some(left) = backoff_left() {
         return Err(rate_limited(left));
     }
+    if is_catalog(path) {
+        if let Some(left) = catalog_left() {
+            return Err(catalog_limited(left));
+        }
+    }
     let mut query: Vec<(&str, String)> = query.to_vec();
     let mut shrunk = false;
     for attempt in 0..3 {
@@ -200,6 +205,14 @@ async fn api(
                 .max(1);
             // A used-up daily allowance (development apps' quota) rather than a burst.
             let quota = res.text().await.unwrap_or_default().contains("QUOTA_EXCEEDED");
+            // Artist and album pages seem to have their own, smaller allowance (both lockouts came
+            // after ~110 of them, among 1,270 and 404 requests in all). A long wait there blocks
+            // just those; the next other request shows whether the rest still works, and if
+            // Spotify refuses that too, everything waits.
+            if is_catalog(path) && wait > 60 {
+                set_catalog_backoff(std::time::Duration::from_secs(wait));
+                return Err(catalog_limited(std::time::Duration::from_secs(wait)));
+            }
             set_backoff(std::time::Duration::from_secs(wait));
             QUOTA_HIT.store(quota, std::sync::atomic::Ordering::Relaxed);
             if attempt == 0 && wait <= 3 && !quota {
@@ -492,16 +505,57 @@ static BACKOFF: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex:
 /// Spotify's wait longer).
 static BACKOFF_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
+/// Until when Spotify refuses artist and album pages (Release Radar's checks, artist and album
+/// pages, pictures), while everything else still works.
+static CATALOG_BACKOFF: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static CATALOG_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Artist and album requests (`/artists/…`, `/albums/…`).
+fn is_catalog(path: &str) -> bool {
+    path.starts_with("/artists") || path.starts_with("/albums")
+}
+
+/// Whether the last request Spotify refused (in the request log) was for an artist or album.
+fn last_refusal_was_catalog(log: &std::path::Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(log) else { return false };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(16 * 1024)));
+    let mut tail = String::new();
+    if f.read_to_string(&mut tail).is_err() {
+        return false;
+    }
+    // Lines: "<unix secs> <METHOD> <path> <status>"
+    tail.lines().rev().map(|l| l.split_whitespace().collect::<Vec<_>>()).find(|p| p.len() == 4 && p[3] == "429").is_some_and(|p| is_catalog(p[2]))
+}
+
+/// A saved "until" time (ms since 1970), if it's still ahead.
+fn load_until(path: &std::path::Path) -> Option<std::time::Instant> {
+    let until_ms = std::fs::read_to_string(path).ok()?.trim().parse::<u64>().ok()?;
+    let now = crate::settings::now_ms();
+    (until_ms > now).then(|| std::time::Instant::now() + std::time::Duration::from_millis(until_ms - now))
+}
+
 /// Picks up a wait Spotify asked for before Tempo was last closed.
 pub fn load_backoff(cache_dir: &std::path::Path) {
     let path = cache_dir.join("spotify-wait.txt");
-    if let Some(until_ms) = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse::<u64>().ok()) {
-        let now = crate::settings::now_ms();
-        if until_ms > now {
-            *BACKOFF.lock().unwrap() = Some(std::time::Instant::now() + std::time::Duration::from_millis(until_ms - now));
+    let catalog = cache_dir.join("spotify-wait-artists.txt");
+    let log = cache_dir.join("spotify-requests.log");
+    if let Some(at) = load_until(&path) {
+        // A long wait saved by an older Tempo, which waited on everything: if the refusal was for
+        // an artist or album request, wait on just those (the next other request shows whether
+        // the rest works).
+        if last_refusal_was_catalog(&log) && at.saturating_duration_since(std::time::Instant::now()) > std::time::Duration::from_secs(3600) {
+            let _ = std::fs::rename(&path, &catalog);
+        } else {
+            *BACKOFF.lock().unwrap() = Some(at);
         }
     }
     let _ = BACKOFF_FILE.set(path);
+    if let Some(at) = load_until(&catalog) {
+        *CATALOG_BACKOFF.lock().unwrap() = Some(at);
+    }
+    let _ = CATALOG_FILE.set(catalog);
     let usage = cache_dir.join("spotify-usage.json");
     if let Some(v) = std::fs::read_to_string(&usage).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
         let list = |k: &str| v[k].as_array().into_iter().flatten().filter_map(|x| x.as_u64()).collect::<std::collections::VecDeque<u64>>();
@@ -512,6 +566,36 @@ pub fn load_backoff(cache_dir: &std::path::Path) {
     }
     let _ = USAGE_FILE.set(usage);
     let _ = LOG_FILE.set(cache_dir.join("spotify-requests.log"));
+}
+
+fn set_catalog_backoff(wait: std::time::Duration) {
+    *CATALOG_BACKOFF.lock().unwrap() = Some(std::time::Instant::now() + wait);
+    if let Some(path) = CATALOG_FILE.get() {
+        let until = crate::settings::now_ms() + wait.as_millis() as u64;
+        let _ = std::fs::write(path, until.to_string());
+    }
+}
+
+fn catalog_left() -> Option<std::time::Duration> {
+    let until = (*CATALOG_BACKOFF.lock().unwrap())?;
+    until.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero())
+}
+
+/// Spotify is refusing artist and album pages for now (the rest may still work).
+pub(crate) fn catalog_blocked() -> bool {
+    catalog_left().is_some() || backoff_left().is_some()
+}
+
+fn catalog_limited(left: std::time::Duration) -> String {
+    let s = left.as_secs().max(1);
+    let when = match s {
+        0..=5399 => format!("{} minutes", s.div_ceil(60)),
+        _ => format!("{} hours", s.div_ceil(3600)),
+    };
+    format!(
+        "Spotify asked Tempo to wait {when} before opening artist and album pages again (they seem to have a small allowance of their own). \
+         Playing, search and your likes still work."
+    )
 }
 
 fn set_backoff(wait: std::time::Duration) {
@@ -615,6 +699,7 @@ pub fn usage() -> Value {
         "backgroundMax": BACKGROUND_PER_DAY,
         "backgroundPausedMin": wait.map(|w| w.as_secs().div_ceil(60)),
         "waitMin": backoff_left().map(|w| w.as_secs().div_ceil(60)),
+        "artistsWaitMin": catalog_left().map(|w| w.as_secs().div_ceil(60)),
     })
 }
 
