@@ -399,17 +399,24 @@ async fn get(st: &AppState, url_or_path: &str, query: &[(&str, String)]) -> Resu
 
 /// A signed-in write (like / unlike) against the official API.
 async fn write(st: &AppState, method: reqwest::Method, path: &str) -> Result<(), String> {
+    write_body(st, method, path, None).await
+}
+
+async fn write_body(st: &AppState, method: reqwest::Method, path: &str, body: Option<&Value>) -> Result<(), String> {
     check_backoff()?;
     for attempt in 0..2 {
         let res = st
             .http
             .request(method.clone(), format!("{API}{path}"))
             .header("Authorization", format!("OAuth {}", access_token(st).await?))
-            .header("accept", "application/json; charset=utf-8")
-            .header("Content-Length", "0")
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
+            .header("accept", "application/json; charset=utf-8");
+        let res = match body {
+            Some(b) => res.json(b),
+            None => res.header("Content-Length", "0"),
+        }
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
         let code = res.status().as_u16();
         if code == 401 && attempt == 0 {
             expire(st);
@@ -731,6 +738,48 @@ pub(crate) fn playlist_card(p: &Value) -> Option<Value> {
     }))
 }
 
+/// Adds songs to one of your playlists, skipping ones already in it. Returns how many were added.
+/// SoundCloud saves a playlist's whole song list at once, so it's read first.
+pub async fn playlist_add(st: &AppState, urn: &str, tracks: &[String]) -> Result<usize, String> {
+    for t in tracks {
+        check_urn(t)?;
+    }
+    // Website mode lists playlists by number; it checks its own ids.
+    if crate::scweb::active(st) {
+        return crate::scweb::playlist_add(st, urn, tracks).await;
+    }
+    check_urn(urn)?;
+    if st.tokens.get("soundcloud").is_none() {
+        return Err("Sign in to your SoundCloud account (Settings → SoundCloud) to add to playlists.".into());
+    }
+    let v = get(st, &format!("/playlists/{urn}"), &[("show_tracks", "true".into())]).await?;
+    let me = get(st, "/me", &[]).await?;
+    if user_urn(&v["user"]) != user_urn(&me) {
+        return Err("That's someone else's playlist: Tempo can only add to your own.".into());
+    }
+    let mut all: Vec<String> = v["tracks"].as_array().into_iter().flatten().map(urn_of).filter(|u| !u.is_empty() && !u.ends_with(":null")).collect();
+    // Saving replaces the whole list, so never save one that came back short.
+    if v["track_count"].as_u64().is_some_and(|n| (all.len() as u64) < n) {
+        return Err("SoundCloud didn't send this playlist's whole song list, so Tempo left it alone. Try again in a moment.".into());
+    }
+    let before = all.len();
+    for t in tracks {
+        if !all.iter().any(|x| x == t) {
+            all.push(t.clone());
+        }
+    }
+    let added = all.len() - before;
+    if added == 0 {
+        return Ok(0);
+    }
+    if all.len() > 500 {
+        return Err("SoundCloud playlists hold up to 500 songs.".into());
+    }
+    let list: Vec<Value> = all.iter().map(|u| json!({ "urn": u })).collect();
+    write_body(st, reqwest::Method::PUT, &format!("/playlists/{urn}"), Some(&json!({ "playlist": { "tracks": list } }))).await?;
+    Ok(added)
+}
+
 /// The album a song is on (as an album card), when SoundCloud has one: looked for among its
 /// artist's albums, which come with their songs in one request.
 pub async fn album_of(st: &AppState, track: &str, artist: &str) -> Result<Option<Value>, String> {
@@ -884,6 +933,7 @@ pub async fn playlists(st: &AppState) -> Result<Value, String> {
     if crate::scweb::active(st) {
         return crate::scweb::playlists(st).await;
     }
+    let me = get(st, "/me", &[]).await.ok().map(|v| user_urn(&v));
     let mut out = vec![];
     let mut next: Option<String> = None;
     loop {
@@ -904,6 +954,8 @@ pub async fn playlists(st: &AppState) -> Result<Value, String> {
                 "name": p["title"],
                 "count": p["track_count"],
                 "artwork": p["artwork_url"].as_str().unwrap_or_default().replace("-large", "-t500x500"),
+                // Yours to add songs to (albums aren't offered).
+                "mine": me.as_deref().is_none_or(|m| user_urn(&p["user"]) == m) && playlist_card(p).is_some_and(|c| c["type"] == "playlist"),
             }));
         }
         next = v["next_href"].as_str().map(String::from);

@@ -106,6 +106,10 @@ export const api = {
     reset: () => invoke('stats_reset')
   },
 
+  playlists: {
+    add: (source, id, tracks) => invoke('playlist_add', { source, id, tracks })
+  },
+
   likes: {
     status: (source, id) => invoke('like_status', { source, id }),
     set: (source, id, liked) => invoke('like_set', { source, id, liked })

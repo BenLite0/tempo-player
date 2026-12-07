@@ -185,6 +185,7 @@ document.addEventListener('click', (e) => {
     if (a === 'mix-add-all') return addViewToMix(act);
     if (a === 'follow') return toggleFollow(act);
     if (a === 'tag-sort') return setTagSort(act.dataset.sort);
+    if (a === 'sort-added') return setSortAdded(!!act.dataset.sort);
     if (a === 'album-sort') return setAlbumSort(act.dataset.sort);
     if (a === 'radar-kind') return setRadarKind(act.dataset.kind);
     if (a === 'radar-features') return toggleRadarFeatures();
@@ -448,6 +449,7 @@ function go(view, { back = false, fresh = false } = {}) {
   $('#btn-back').hidden = !history.length;
   state.view = view;
   state.filter = '';
+  state.sortAdded = false;
   $('#view-extra').innerHTML = '';
   if (!back) $('#content').scrollTop = 0;
   renderNav();
@@ -471,6 +473,7 @@ function header({ kicker, title, sub, subHtml, icon, art, actions = '', filter =
         <button class="btn" data-list="shuffle">${I.shuffle}Shuffle</button>
         ${canQueueAll() ? `<button class="btn" data-list="queue" title="Add every song here to the end of the queue">${I.queue}Add to queue</button>` : ''}`}
         ${actions}
+        ${canSortAdded() ? addedSortButtons() : ''}
         ${filter ? `<input class="filter" id="filter" placeholder="Search" value="${esc(state.filter)}" />` : ''}
       </div>
     </div>`;
@@ -478,7 +481,7 @@ function header({ kicker, title, sub, subHtml, icon, art, actions = '', filter =
 
 async function renderList(def) {
   const token = ++state.viewToken;
-  if (!def.isMix && !def.noMixAll) def.actions = (def.actions || '') + `<button class="btn" data-action="mix-add-all">${I.mixAdd}Add all to mix</button>`;
+  if (!def.isMix && !def.noMixAll) def.actions = (def.actions || '') + `<button class="btn" data-action="mix-add-all" title="Add every song here to a mix or one of your playlists">${I.mixAdd}Add all to mix</button>`;
   $('#content').className = 'content' + (def.tint ? ` tint-${def.tint}` : '');
   $('#view-header').innerHTML = header(def);
   syncFollowButton();
@@ -510,9 +513,39 @@ async function renderList(def) {
 
 function visibleTracks() {
   const f = state.filter.trim().toLowerCase();
-  if (!f) return state.tracks;
-  return state.tracks.filter((t) => `${t.title} ${t.artist} ${t.album}`.toLowerCase().includes(f));
+  const list = state.sortAdded ? sortedByAdded(state.tracks) : state.tracks;
+  if (!f) return list;
+  return list.filter((t) => `${t.title} ${t.artist} ${t.album}`.toLowerCase().includes(f));
 }
+
+// ---------------------------------------------------------------- sort by date added
+// Playlists (Spotify, SoundCloud) and mixes can be shown newest first. Spotify says when each song
+// was added and mixes keep it; SoundCloud doesn't, but it adds songs to the end, so its playlists
+// (and songs added to a mix before Tempo kept the date) go by their place in the list, last first.
+const canSortAdded = () => {
+  const v = state.view;
+  return (v?.type === 'sp-pl' && v.readable !== false) || (v?.type === 'sc-pl' && v.kind !== 'album') || v?.type === 'mix';
+};
+const addedTime = (t) => (typeof t.addedAt === 'number' ? t.addedAt : t.addedAt ? Date.parse(t.addedAt) || 0 : 0);
+let sortCache = { from: null, len: 0, out: [] };
+function sortedByAdded(tracks) {
+  if (sortCache.from === tracks && sortCache.len === tracks.length) return sortCache.out;
+  const out = tracks.map((t, i) => [addedTime(t), i, t]).sort((a, b) => b[0] - a[0] || b[1] - a[1]).map((x) => x[2]);
+  sortCache = { from: tracks, len: tracks.length, out };
+  return out;
+}
+function addedSortButtons() {
+  return `<button class="btn${state.sortAdded ? '' : ' on'}" data-action="sort-added" data-sort="" title="In the playlist's own order">Playlist order</button>` +
+    `<button class="btn${state.sortAdded ? ' on' : ''}" data-action="sort-added" data-sort="1" title="Newest additions first">Recently added</button>`;
+}
+const setSortAdded = guard(async (on) => {
+  if (on === state.sortAdded) return;
+  // Newest first needs the whole list, so the rest of a long playlist is fetched first.
+  if (on) await collectView({ evenFiltered: true });
+  state.sortAdded = on;
+  document.querySelectorAll('[data-action="sort-added"]').forEach((b) => b.classList.toggle('on', !!b.dataset.sort === on));
+  drawTracks();
+});
 
 function qualityBadges(t) {
   if (t.source === 'musicbrainz') {
@@ -594,7 +627,7 @@ function rowActions(t) {
            <button class="icon-btn" data-row="queue" title="Add to queue">${I.queue}</button>`;
   a += state.view.type === 'mix'
     ? `<button class="icon-btn" data-row="unmix" title="Remove from this mix">${I.minus}</button>`
-    : `<button class="icon-btn" data-row="mix" title="Add to mix">${I.mixAdd}</button>`;
+    : `<button class="icon-btn" data-row="mix" title="Add to a mix or playlist">${I.mixAdd}</button>`;
   if (t._playedAt) a += `<button class="icon-btn" data-row="unhistory" title="Remove from history">${I.minus}</button>`;
   if (t.source === 'local') a += `<button class="icon-btn" data-row="reveal" title="Show in folder">${I.folder}</button>`;
   else if (t.source === 'soundcloud' && t.original) a += `<button class="icon-btn" data-row="save" title="Save original to library">${I.download}</button>`;
@@ -712,11 +745,8 @@ $('#view-body').addEventListener('click', guard(async (e) => {
   if (act === 'queue') return player.addToQueue(t), toast(`Added “${t.title}” to the queue`, { ms: 2000 });
   if (act === 'next') return player.playNext(t), toast(`“${t.title}” plays next`, { ms: 2000 });
   if (act === 'mix') {
-    const id = await pickMix(e.target.closest('[data-row]'));
-    if (!id) return;
-    const n = await api.mixes.add(id, [t]);
-    const m = state.mixes.find((x) => x.id === id);
-    return toast(n ? `Added “${t.title}” to ${m?.name || 'the mix'}` : `Already in ${m?.name || 'that mix'}`, { ms: 2000 });
+    const target = await pickTarget(e.target.closest('[data-row]'), [t]);
+    return target && addToTarget(target, [t]);
   }
   if (act === 'unmix') {
     await api.mixes.removeTracks(state.view.id, [t.id]);
@@ -2074,7 +2104,7 @@ function playlistsView(source) {
   const lists = () => (sp ? state.sp.playlists : state.sc.playlists) || [];
   const songs = (n) => (n != null ? `${n} song${n === 1 ? '' : 's'}` : '');
   const spView = (p) => ({ type: 'sp-pl', id: p.id, name: p.name, artwork: p.artwork, uri: p.uri, readable: p.readable !== false, count: p.count, owner: p.owner });
-  const scView = (p) => ({ type: 'sc-pl', id: p.id, name: p.name, artwork: p.artwork });
+  const scView = (p) => ({ type: 'sc-pl', id: p.id, name: p.name, artwork: p.artwork, kind: p.type });
   return {
     kicker: sp ? 'Spotify' : 'SoundCloud', title: 'Playlists', icon: I.list,
     tint: source, noPlay: true, noMixAll: true, filter: false,
@@ -2807,7 +2837,7 @@ let menuDone = null;
 function openMenu(anchor, items) {
   closeMenu(null);
   menuEl.innerHTML = items
-    .map((it, i) => (it.sep ? '<div class="pop-sep"></div>' : `<button class="pop-item${it.accent ? ' accent' : ''}" data-mi="${i}">${esc(it.label)}${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</button>`))
+    .map((it, i) => (it.sep ? '<div class="pop-sep"></div>' : it.head ? `<div class="pop-title">${esc(it.head)}</div>` : `<button class="pop-item${it.accent ? ' accent' : ''}" data-mi="${i}">${esc(it.label)}${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</button>`))
     .join('');
   menuEl.hidden = false;
   const r = anchor.getBoundingClientRect();
@@ -3073,11 +3103,8 @@ const npMixBtn = $('#np-mix');
 npMixBtn.addEventListener('click', guard(async () => {
   const t = player.current?._copyOf || player.current; // the song you chose, not its stand-in
   if (!t) return;
-  const id = await pickMix(npMixBtn);
-  if (!id) return;
-  const n = await api.mixes.add(id, [t]);
-  const m = state.mixes.find((x) => x.id === id);
-  toast(n ? `Added “${t.title}” to ${m?.name || 'the mix'}` : `Already in ${m?.name || 'that mix'}`, { ms: 2000 });
+  const target = await pickTarget(npMixBtn, [t]);
+  if (target) await addToTarget(target, [t]);
 }));
 player.addEventListener('track', () => (npMixBtn.hidden = !player.current));
 
@@ -3085,6 +3112,7 @@ player.addEventListener('track', () => (npMixBtn.hidden = !player.current));
 function restoreMixTrack(t) {
   if (t.source !== 'local') return t;
   const cur = state.local.find((l) => l.id === t.id);
+  if (cur && t.addedAt) return { ...cur, addedAt: t.addedAt }; // keeps when it joined the mix
   return cur || { ...t, playable: false, unplayableReason: 'This file is no longer in your library.' };
 }
 
@@ -3097,44 +3125,100 @@ async function newMix() {
   return m;
 }
 
-async function pickMix(anchor) {
-  const items = state.mixes.map((m) => ({ label: m.name, sub: `${m.count}`, value: m.id }));
+/** The id a service knows a song by, for adding it to one of that service's playlists. */
+const serviceId = (t, source) => (t?.source === source ? likeKey(t) : null);
+/** Spotify playlists you own or collaborate on, and your own SoundCloud playlists (not albums). */
+const editablePlaylists = (source) =>
+  source === 'spotify'
+    ? (state.sp.connected ? state.sp.playlists || [] : []).filter((p) => p.readable !== false)
+    : (state.sc.connected ? state.sc.playlists || [] : []).filter((p) => p.mine);
+
+/**
+ * Where to add songs: a mix, or one of your Spotify or SoundCloud playlists. Playlists are offered
+ * when some of the songs come from that service (a playlist can only hold its own service's songs).
+ */
+async function pickTarget(anchor, tracks) {
+  const items = state.mixes.map((m) => ({ label: m.name, sub: `${m.count}`, value: { kind: 'mix', id: m.id, name: m.name } }));
   if (items.length) items.push({ sep: true });
-  items.push({ label: 'New mix…', value: '__new', accent: true });
+  items.push({ label: 'New mix…', value: { kind: 'new' }, accent: true });
+  const services = [['spotify', 'Spotify playlists'], ['soundcloud', 'SoundCloud playlists']];
+  for (const [source, head] of services) {
+    if (!tracks.some((t) => serviceId(t, source))) continue;
+    const lists = editablePlaylists(source);
+    if (!lists.length) continue;
+    items.push({ sep: true }, { head });
+    for (const p of lists) items.push({ label: p.name, sub: p.count != null ? `${p.count}` : '', value: { kind: source, id: p.id, name: p.name } });
+  }
   const v = await openMenu(anchor, items);
-  if (v === '__new') return (await newMix())?.id || null;
-  return v;
+  if (v?.kind === 'new') {
+    const m = await newMix();
+    return m ? { kind: 'mix', id: m.id, name: m.name } : null;
+  }
+  return v || null;
+}
+
+/** Adds songs to what pickTarget chose, and says how it went. */
+async function addToTarget(target, tracks) {
+  const one = tracks.length === 1 ? tracks[0] : null;
+  const songs = (n) => `${n} song${n === 1 ? '' : 's'}`;
+  if (target.kind === 'mix') {
+    const playable = one ? tracks : tracks.filter(canStart);
+    const n = await api.mixes.add(target.id, playable);
+    await refreshMixes().catch(() => {});
+    if (one) return toast(n ? `Added “${one.title}” to ${target.name}` : `Already in ${target.name}`, { ms: 2000 });
+    return toast(`Added ${songs(n)} to ${target.name}${n < tracks.length ? ` (${tracks.length - n} already there or unplayable)` : ''}`);
+  }
+  const ids = tracks.map((t) => serviceId(t, target.kind)).filter(Boolean);
+  const other = tracks.length - ids.length;
+  const where = target.kind === 'spotify' ? 'Spotify' : 'SoundCloud';
+  if (!ids.length) return toast(`Only ${where} songs can go in a ${where} playlist.`, { error: true });
+  try {
+    const n = await api.playlists.add(target.kind, target.id, ids);
+    const p = editablePlaylists(target.kind).find((x) => x.id === target.id);
+    if (p && p.count != null) p.count += n;
+    const skipped = [other ? `${other} not on ${where}` : '', ids.length - n ? `${ids.length - n} already there` : ''].filter(Boolean).join(', ');
+    if (one) toast(n ? `Added “${one.title}” to ${target.name}` : `Already in ${target.name}`, { ms: 2000 });
+    else toast(`Added ${songs(n)} to ${target.name}${skipped ? ` (${skipped})` : ''}`);
+    // Looking at that playlist? Show the new songs.
+    const v = state.view;
+    if (n && v && ((v.type === 'sp-pl' && target.kind === 'spotify') || (v.type === 'sc-pl' && target.kind === 'soundcloud')) && v.id === target.id) go(v, { back: true });
+  } catch (e) {
+    toast(String(e?.message || e), { error: true });
+  }
 }
 
 const addViewToMix = guard(async (btn) => {
-  const id = await pickMix(btn);
-  if (!id) return;
-  let tracks = visibleTracks().filter((t) => t.source !== 'musicbrainz');
-  // Fetch the rest of a paged list (Spotify/SoundCloud) unless the user is filtering.
-  if (!state.filter && state.next != null && state.loader) {
-    const loader = state.loader, viewToken = state.viewToken;
-    const p = progressToast('Collecting songs…');
-    let next = state.next;
-    try {
-      while (next != null && tracks.length < 5000) {
-        const page = await loader(next);
-        tracks.push(...page.tracks);
-        next = page.next;
-        p.set(0.5, `Collecting songs… ${tracks.length}`);
-      }
-    } finally {
-      p.done('Done', 600);
-    }
-    if (viewToken === state.viewToken) {
-      state.tracks = tracks.slice();
-      state.next = next;
-      drawTracks();
-    }
-  }
-  const n = await api.mixes.add(id, tracks.filter(canStart));
-  const m = state.mixes.find((x) => x.id === id);
-  toast(`Added ${n} song${n === 1 ? '' : 's'} to ${m?.name || 'the mix'}${n < tracks.length ? ` (${tracks.length - n} already there or unplayable)` : ''}`);
+  const target = await pickTarget(btn, visibleTracks());
+  if (!target) return;
+  const tracks = await collectView();
+  await addToTarget(target, tracks.filter((t) => t.source !== 'musicbrainz'));
 });
+
+/** Every song in this view: the rest of a paged list (Spotify/SoundCloud) is fetched first, unless filtering. */
+async function collectView({ max = 5000, evenFiltered = false } = {}) {
+  const tracks = visibleTracks().slice();
+  if ((state.filter && !evenFiltered) || state.next == null || !state.loader) return tracks;
+  const loader = state.loader, viewToken = state.viewToken;
+  const all = state.tracks.slice();
+  const p = progressToast('Collecting songs…');
+  let next = state.next;
+  try {
+    while (next != null && all.length < max) {
+      const page = await loader(next);
+      all.push(...page.tracks);
+      next = page.next;
+      p.set(0.5, `Collecting songs… ${all.length}`);
+    }
+  } finally {
+    p.done('Done', 600);
+  }
+  if (viewToken === state.viewToken) {
+    state.tracks = all;
+    state.next = next;
+    drawTracks();
+  }
+  return visibleTracks().slice();
+}
 
 const renameMix = guard(async () => {
   const v = state.view;

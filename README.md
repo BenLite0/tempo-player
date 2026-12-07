@@ -119,6 +119,10 @@ Close Tempo mid-song and it reopens with the same song, paused at the same spot 
 
 Your Spotify and SoundCloud playlists open from **Playlists** under each service in the sidebar, as a grid, so a long list of playlists no longer stretches the sidebar. Spotify's grid is split into your own playlists and ones saved from others (those play as a whole on Spotify, since Spotify doesn't share their song lists with apps).
 
+**Playlist order / Recently added** at the top of a playlist or mix switches to newest additions first (Tempo loads the whole list first). Spotify says when each song was added and mixes remember it; SoundCloud doesn't share dates, but it adds songs to the end of a playlist, so its playlists go last song first. Songs added to a mix before Tempo 0.1.18 have no date and sit at the bottom, in reverse order.
+
+**Adding to your playlists.** The add-to-mix button (on a song, in the player bar, and **Add all to mix**) also lists your own Spotify playlists (and ones you collaborate on) when there are Spotify songs to add, and your own SoundCloud playlists when there are SoundCloud songs. Only a service's own songs can go in its playlists, so a mixed selection adds the ones that fit and says how many it skipped. SoundCloud skips songs already in the playlist (and holds up to 500); Spotify adds them as asked, as its own app does. If you connected Spotify before Tempo 0.1.18, sign in again (**Settings → Spotify**) to let Tempo add to your playlists.
+
 ## Genres
 
 **Discover → Genres** lists the genres of the artists you follow (how many of them have each; filled in as Release Radar looks them up in the background), then well-known genres, with a search box for MusicBrainz's ~2,000 genres (any tag works too). A genre's page has three tabs:
@@ -197,7 +201,7 @@ A **mix** is a Tempo playlist that can hold Spotify tracks, SoundCloud tracks an
 
 - Click **+** next to **Mixes** in the sidebar to create one.
 - Open any Spotify playlist, your Liked Songs, SoundCloud likes, or your own library, then click **Add all to mix**. Tempo fetches every page, not just the songs on screen.
-- Or use the add-to-mix button on a single song.
+- Or use the add-to-mix button on a single song. The same button also offers your Spotify and SoundCloud playlists (see [Playlists](#playlists)).
 - Press **Shuffle** on the mix. The queue moves between sources on its own: a Spotify song plays through the Spotify app, then a FLAC from your library plays through Tempo's engine, and so on.
 
 Mixes are saved in `%APPDATA%\app.tempo.player\mixes.json`.

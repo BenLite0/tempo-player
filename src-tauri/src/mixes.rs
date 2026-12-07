@@ -163,9 +163,11 @@ fn add_tracks(m: &mut Mix, tracks: Vec<Value>) -> usize {
         if m.tracks.iter().any(|x| track_id(x) == Some(tid.as_str())) {
             continue;
         }
-        // UI-only fields (all start with "_") that shouldn't be persisted
+        // UI-only fields (all start with "_") that shouldn't be persisted; and when it was added,
+        // for sorting by date added.
         if let Some(o) = t.as_object_mut() {
             o.retain(|k, _| !k.starts_with('_'));
+            o.insert("addedAt".into(), serde_json::json!(crate::settings::now_ms()));
         }
         m.tracks.push(t);
         added += 1;

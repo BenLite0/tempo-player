@@ -157,7 +157,7 @@ enum Fail {
     Other(String),
 }
 
-async fn fetch(st: &AppState, method: &reqwest::Method, url: &str, oauth: Option<&str>) -> Result<Value, Fail> {
+async fn fetch(st: &AppState, method: &reqwest::Method, url: &str, oauth: Option<&str>, body: Option<&Value>) -> Result<Value, Fail> {
     let mut req = st
         .http
         .request(method.clone(), url)
@@ -168,7 +168,9 @@ async fn fetch(st: &AppState, method: &reqwest::Method, url: &str, oauth: Option
     if let Some(t) = oauth {
         req = req.header("Authorization", format!("OAuth {t}"));
     }
-    if method != reqwest::Method::GET {
+    if let Some(b) = body {
+        req = req.json(b);
+    } else if method != reqwest::Method::GET {
         req = req.header("Content-Length", "0");
     }
     let res = req.send().await.map_err(|e| Fail::Other(format!("Couldn't reach SoundCloud: {e}")))?;
@@ -192,6 +194,10 @@ async fn get(st: &AppState, path_or_url: &str) -> Result<Value, String> {
 }
 
 async fn send(st: &AppState, method: reqwest::Method, path_or_url: &str) -> Result<Value, String> {
+    send_body(st, method, path_or_url, None).await
+}
+
+async fn send_body(st: &AppState, method: reqwest::Method, path_or_url: &str, body: Option<&Value>) -> Result<Value, String> {
     crate::soundcloud::check_backoff()?;
     let mut id = client_id(st).await?;
     let mut renewed = false;
@@ -199,7 +205,7 @@ async fn send(st: &AppState, method: reqwest::Method, path_or_url: &str) -> Resu
     loop {
         let url = with_client_id(path_or_url, &id)?;
         let tok = token(st);
-        match fetch(st, &method, &url, tok.as_deref()).await {
+        match fetch(st, &method, &url, tok.as_deref(), body).await {
             Ok(v) => return Ok(v),
             Err(Fail::Other(e)) => return Err(e),
             Err(Fail::Status(code @ (401 | 403))) => {
@@ -529,6 +535,7 @@ fn urlencode(s: &str) -> String {
 
 /// Your playlists, albums and the ones you liked, plus SoundCloud's mixes made for you.
 pub async fn playlists(st: &AppState) -> Result<Value, String> {
+    let me = me_id(st).await.ok();
     let mut out = vec![];
     let mut seen = std::collections::HashSet::new();
     let mut next = Some("/me/library/all?limit=50".to_string());
@@ -552,6 +559,9 @@ pub async fn playlists(st: &AppState) -> Result<Value, String> {
                 "name": title,
                 "count": p["track_count"].as_u64().or_else(|| p["tracks"].as_array().map(|a| a.len() as u64)),
                 "artwork": art.replace("-large", "-t500x500"),
+                // Yours to add songs to (not one you liked, an album, or one of SoundCloud's mixes).
+                "mine": item["playlist"].is_object() && me.is_some() && (p["user_id"].as_u64() == me || p["user"]["id"].as_u64() == me)
+                    && !p["is_album"].as_bool().unwrap_or(false),
             }));
         }
         pages += 1;
@@ -656,6 +666,41 @@ pub async fn album_of(st: &AppState, track: &str, artist: &str) -> Result<Option
     Ok(v["collection"].as_array().into_iter().flatten().filter(|p| has(p)).filter_map(crate::soundcloud::playlist_card).next())
 }
 
+/// Adds songs to one of your playlists (skipping ones already in it). Returns how many were added.
+/// The website saves a playlist's whole song list at once, so it's read first.
+pub async fn playlist_add(st: &AppState, id: &str, tracks: &[String]) -> Result<usize, String> {
+    let pid = id.trim_start_matches("soundcloud:playlists:");
+    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Tempo can only add to your own SoundCloud playlists.".into());
+    }
+    let v = get(st, &format!("/playlists/{pid}")).await?;
+    let me = me_id(st).await?;
+    if v["user_id"].as_u64() != Some(me) && v["user"]["id"].as_u64() != Some(me) {
+        return Err("That's someone else's playlist: Tempo can only add to your own.".into());
+    }
+    let mut ids: Vec<u64> = v["tracks"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_u64()).collect();
+    // Saving replaces the whole list, so never save one that came back short.
+    if v["track_count"].as_u64().is_some_and(|n| (ids.len() as u64) < n) {
+        return Err("SoundCloud didn't send this playlist's whole song list, so Tempo left it alone. Try again in a moment.".into());
+    }
+    let before = ids.len();
+    for t in tracks {
+        let n = numeric_id(t)?;
+        if !ids.contains(&n) {
+            ids.push(n);
+        }
+    }
+    let added = ids.len() - before;
+    if added == 0 {
+        return Ok(0);
+    }
+    if ids.len() > 500 {
+        return Err("SoundCloud playlists hold up to 500 songs.".into());
+    }
+    send_body(st, reqwest::Method::PUT, &format!("/playlists/{pid}"), Some(&json!({ "playlist": { "tracks": ids } }))).await?;
+    Ok(added)
+}
+
 fn numeric_id(urn: &str) -> Result<u64, String> {
     urn.rsplit(':').next().and_then(|s| s.parse().ok()).ok_or_else(|| "Unknown SoundCloud track".to_string())
 }
@@ -695,7 +740,7 @@ pub async fn set_liked(st: &AppState, urn: &str, liked: bool) -> Result<(), Stri
     let path = format!("/users/{me}/track_likes/{id}");
     let url = with_client_id(&path, &client_id(st).await?)?;
     let done = |code: u16| (200..300).contains(&code) || (code == 404 && !liked); // 404: already not liked
-    match fetch(st, &method, &url, Some(&tok)).await {
+    match fetch(st, &method, &url, Some(&tok), None).await {
         Ok(_) => {}
         Err(Fail::Status(404)) if !liked => {}
         // SoundCloud's bot protection turns away likes that don't come from a browser, so send it
@@ -776,7 +821,7 @@ pub async fn set_following(st: &AppState, urn: &str, follow: bool) -> Result<(),
     let methods = if follow { vec![reqwest::Method::POST, reqwest::Method::PUT] } else { vec![reqwest::Method::DELETE] };
     let mut result = Err("SoundCloud didn't accept the follow.".to_string());
     for method in methods {
-        result = match fetch(st, &method, &url, Some(&tok)).await {
+        result = match fetch(st, &method, &url, Some(&tok), None).await {
             Ok(_) => Ok(()),
             Err(Fail::Status(404)) if !follow => Ok(()),
             Err(Fail::Status(405)) => continue,

@@ -15,7 +15,7 @@ const API: &str = "https://api.spotify.com/v1";
 const ACCOUNTS: &str = "https://accounts.spotify.com";
 pub const CALLBACK: &str = "/spotify/callback";
 // `streaming` + `user-read-email` are what the Web Playback SDK needs ("Play Spotify inside Tempo").
-const SCOPES: &str = "user-library-read playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-read-currently-playing user-read-private user-read-email streaming user-library-modify user-follow-read user-follow-modify";
+const SCOPES: &str = "user-library-read playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-read-currently-playing user-read-private user-read-email streaming user-library-modify user-follow-read user-follow-modify playlist-modify-public playlist-modify-private";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +39,9 @@ pub struct Track {
     /// When you liked it (ISO 8601), in your liked songs; empty elsewhere.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub liked_at: String,
+    /// When it was added to the playlist being listed (ISO 8601); empty elsewhere.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub added_at: String,
 }
 
 #[derive(Serialize)]
@@ -74,6 +77,8 @@ pub struct Status {
     pub can_like: bool,
     /// Granted following artists (older logins need a reconnect).
     pub can_follow: bool,
+    /// Granted adding songs to your playlists (logins before Tempo 0.1.18 need a reconnect).
+    pub can_edit_playlists: bool,
 }
 
 fn client_id(st: &AppState) -> Result<String, String> {
@@ -273,6 +278,7 @@ fn norm_track_in(t: &Value, album: Option<&Value>) -> Option<Track> {
         album_id: al["id"].as_str().unwrap_or_default().to_string(),
         isrc: crate::soundcloud::isrc_of(t["external_ids"]["isrc"].as_str()),
         liked_at: String::new(),
+        added_at: String::new(),
     })
 }
 
@@ -447,11 +453,12 @@ pub async fn album(st: &AppState, id: &str, cursor: Option<Value>) -> Result<Val
 
 pub async fn status(st: &AppState) -> Status {
     let Some(tok) = st.tokens.get("spotify") else {
-        return Status { connected: false, name: None, error: None, can_stream: false, can_like: false, can_follow: false };
+        return Status { connected: false, name: None, error: None, can_stream: false, can_like: false, can_follow: false, can_edit_playlists: false };
     };
     let can_stream = has_scope(&tok, "streaming");
     let can_like = has_scope(&tok, "user-library-modify");
     let can_follow = has_scope(&tok, "user-follow-modify");
+    let can_edit_playlists = has_scope(&tok, "playlist-modify-private") && has_scope(&tok, "playlist-modify-public");
     match api(st, reqwest::Method::GET, "/me", &[], None).await {
         Ok(me) => Status {
             connected: true,
@@ -460,8 +467,17 @@ pub async fn status(st: &AppState) -> Status {
             can_stream,
             can_like,
             can_follow,
+            can_edit_playlists,
         },
-        Err(e) => Status { connected: false, name: None, error: Some(explain(&e)), can_stream: false, can_like: false, can_follow: false },
+        Err(e) => Status {
+            connected: false,
+            name: None,
+            error: Some(explain(&e)),
+            can_stream: false,
+            can_like: false,
+            can_follow: false,
+            can_edit_playlists: false,
+        },
     }
 }
 
@@ -763,6 +779,22 @@ pub async fn is_liked(st: &AppState, id: &str) -> Result<bool, String> {
     Ok(v.as_array().and_then(|a| a.first()).and_then(Value::as_bool).unwrap_or(false))
 }
 
+/// Adds songs to one of your playlists (own or collaborative), 100 per request. Spotify allows the
+/// same song twice in a playlist, so they're added as asked. Returns how many were added.
+pub async fn playlist_add(st: &AppState, id: &str, ids: &[String]) -> Result<usize, String> {
+    if !st.tokens.get("spotify").is_some_and(|t| has_scope(&t, "playlist-modify-private")) {
+        return Err("Sign in to Spotify again (Settings → Spotify) to let Tempo add songs to your playlists.".into());
+    }
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("Unknown Spotify playlist".into());
+    }
+    let uris = ids.iter().map(|x| track_uri(x)).collect::<Result<Vec<_>, _>>()?;
+    for chunk in uris.chunks(100) {
+        api(st, reqwest::Method::POST, &format!("/playlists/{id}/items"), &[], Some(json!({ "uris": chunk }))).await?;
+    }
+    Ok(uris.len())
+}
+
 /// Whether each of several tracks (up to 40) is in Liked Songs: one request for all of them.
 pub async fn liked_many(st: &AppState, ids: &[String]) -> Result<Vec<bool>, String> {
     let uris = ids.iter().take(40).map(|id| track_uri(id)).collect::<Result<Vec<_>, _>>()?;
@@ -880,7 +912,11 @@ pub async fn playlist(st: &AppState, id: &str, cursor: Option<Value>) -> Result<
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|i| norm_track(if i["item"].is_object() { &i["item"] } else { &i["track"] }))
+            .filter_map(|i| {
+                let mut t = norm_track(if i["item"].is_object() { &i["item"] } else { &i["track"] })?;
+                t.added_at = i["added_at"].as_str().unwrap_or_default().to_string();
+                Some(t)
+            })
             .collect(),
         next: (!v["next"].is_null()).then(|| json!(offset + count(&v["items"]))),
     })

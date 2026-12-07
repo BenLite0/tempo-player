@@ -863,6 +863,19 @@ pub async fn like_status(state: State<'_, AppState>, source: String, id: String)
         _ => Ok(None),
     }
 }
+/// Adds songs to one of your Spotify or SoundCloud playlists. Returns how many were added.
+#[tauri::command]
+pub async fn playlist_add(state: State<'_, AppState>, source: String, id: String, tracks: Vec<String>) -> R<usize> {
+    if tracks.is_empty() {
+        return Ok(0);
+    }
+    match source.as_str() {
+        "spotify" => spotify::playlist_add(&state, &id, &tracks).await,
+        "soundcloud" => soundcloud::playlist_add(&state, &id, &tracks).await,
+        _ => Err("Unknown playlist".into()),
+    }
+}
+
 /// Whether several Spotify songs are in Liked Songs, in one request (the player checks the queue
 /// ahead at once instead of a request per song).
 #[tauri::command]

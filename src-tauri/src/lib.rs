@@ -234,6 +234,7 @@ pub fn run() {
             commands::sp_status,
             commands::sp_usage,
             commands::sp_liked_many,
+            commands::playlist_add,
             commands::sp_login,
             commands::sp_logout,
             commands::sp_saved,
