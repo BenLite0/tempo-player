@@ -370,11 +370,14 @@ export class Player extends EventTarget {
   setVolume(v) {
     this.volume = v;
     clearTimeout(this._volTimer);
+    // Through the Spotify app each change is a request to Spotify (which counts against its daily
+    // allowance), so wait until the slider or scroll wheel has settled.
+    const viaApp = this.mode === 'spotify' && this._sp && !this._inAppActive();
     this._volTimer = setTimeout(() => {
       if (this.mode === 'spotify' && this._inAppActive()) this.inApp.setVolume(v);
       else if (this.mode === 'spotify' && this._sp) this._spotifyVolume(this._sp.deviceId);
       else api.engine.volume(v).catch(() => {});
-    }, 120);
+    }, viaApp ? 500 : 120);
     this._emit('volume');
   }
 

@@ -1487,6 +1487,21 @@ vol.addEventListener('input', () => {
   player.setVolume(vol.value / 100);
   setRange(vol, vol.value, 100);
 });
+// Scrolling over the volume slider (or the speaker button) turns it up and down: 5% a notch, 1%
+// with Shift. Touchpads scroll in small steps, so those add up before the volume moves.
+let volScroll = 0;
+$('.volume').addEventListener('wheel', (e) => {
+  e.preventDefault();
+  volScroll += e.deltaY || e.deltaX;
+  if (Math.abs(volScroll) < 40) return;
+  const step = (e.shiftKey ? 1 : 5) * -Math.sign(volScroll);
+  volScroll = 0;
+  const next = Math.max(0, Math.min(100, Math.round((+vol.value + step) / Math.abs(step)) * Math.abs(step)));
+  if (next === +vol.value) return;
+  vol.value = next;
+  vol.dispatchEvent(new Event('input'));
+}, { passive: false });
+
 let lastVol = 1;
 $('#btn-mute').onclick = () => {
   if (player.volume > 0) {
