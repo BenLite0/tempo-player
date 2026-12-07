@@ -1,6 +1,6 @@
 [package]
 name = "tempo"
-version = "0.1.18"
+version = "0.1.19"
 description = "Desktop music player that mixes Spotify, SoundCloud and local lossless files in one queue, with group listening"
 edition = "2021"
 rust-version = "1.90"
