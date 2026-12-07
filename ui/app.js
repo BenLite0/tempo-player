@@ -1641,10 +1641,16 @@ const byTag = (name) => (name ? `<span class="q-by" title="Added by ${esc(name)}
 function renderSessionQueue() {
   const m = group.latest;
   const canMove = group.canReorder;
+  const pa = group.playingAs;
+  const via = (t) =>
+    pa && pa.id !== t.id
+      ? `<div class="g-via">${pa.source === 'local' ? 'Playing your own copy' : `Playing from ${srcName[pa.source]}: “${esc(pa.title)}” by ${esc(pa.artist)}`}
+           <button class="link-btn" data-g="wrong" title="Try the next best match">Wrong song?</button></div>`
+      : '';
   const row = (t, cur, k) => `<div class="q-item${cur ? ' current' : canMove ? ' movable' : ''}"${cur ? '' : ` data-q="${k}"`}>
       ${!cur && canMove ? `<span class="q-grip" aria-hidden="true">${I.grip}</span>` : ''}
       <div class="r-art${artAttrs(t)}" data-qa="${cur ? 'now' : k}" style="background-image:${cssUrl(t.artwork)}"></div>
-      <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}${cur ? '' : matchTag(t)}</div></div>
+      <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}${cur ? '' : matchTag(t)}</div>${cur ? via(t) : ''}</div>
       ${byTag(t.by)}
     </div>`;
   const up = m?.upcoming || [];
@@ -1660,6 +1666,20 @@ group.addEventListener('change', () => {
   if (group.role === 'guest' || $('#queue-title').textContent !== 'Queue' || group.role !== queueRole) renderQueue();
   queueRole = group.role;
 });
+
+// "Wrong song?" under what's playing, in a listener's queue panel.
+$('#queue-list').addEventListener('click', guard(async (e) => {
+  const b = e.target.closest('[data-g="wrong"]');
+  if (!b || group.role !== 'guest') return;
+  e.stopPropagation();
+  b.disabled = true;
+  const now = await group.rematch({ reject: true });
+  if (!now) {
+    renderQueue();
+    return toast('No other match found, so the current one keeps playing.', { ms: 4000 });
+  }
+  toast(`Trying “${now.title}” by ${now.artist}`, { ms: 2500 });
+}));
 
 /** A listener reordering the session's queue: ask the host, and show the new order right away. */
 function moveInSession(from, to) {
@@ -3606,15 +3626,7 @@ function renderGroup() {
   }
 
   // guest
-  const m = group.latest;
   const host = group.hostName || 'the host';
-  const tr = m?.track;
-  const pa = group.playingAs;
-  const matched = pa && tr && pa.id !== tr.id;
-  const via = matched
-    ? `<div class="g-via">${pa.source === 'local' ? 'Playing your own copy' : `Playing from ${srcName[pa.source]}: “${esc(pa.title)}” by ${esc(pa.artist)}`}
-         <button class="link-btn" data-g="wrong" title="Try the next best match">Wrong song?</button></div>`
-    : '';
   let unavailable = '';
   if (group.unavailable) {
     const t = group.unavailable;
@@ -3628,15 +3640,14 @@ function renderGroup() {
     ? `<div class="g-note">${scAvailable() ? 'Without Spotify, Tempo plays Spotify songs from SoundCloud when it finds them there. For every song in its exact version, connect <b>your own</b> Spotify (Premium)' : 'Spotify songs play on <b>your own</b> Spotify (Premium)'}. Connect it with your own free Spotify app; the guide takes about 2 minutes.
          <div class="status-line"><button class="btn primary" data-g="sp-setup">Set up Spotify</button>${group.hostMeta.spotifyClientId ? `<button class="btn" data-g="use-host-app" title="${esc(host)} must add your Spotify email under User Management (max 5 people)">Use ${esc(host)}'s app ID</button>` : ''}</div></div>`
     : '';
-  const upcoming = (m?.upcoming || []).slice(0, 12);
+  // The session panel is the lobby: who's here and the settings. What's playing and what's next
+  // are in the player bar and the queue panel.
   groupBody.innerHTML = `
     ${status}
     <div class="g-host">Listening with <b>${esc(host)}</b></div>
-    ${tr ? `<div class="g-now"><div class="r-art" style="background-image:${cssUrl(tr.artwork)}"></div><div class="q-text"><div class="q-title">${esc(tr.title)}</div><div class="q-artist">${esc(tr.artist)}</div>${via}</div></div>` : '<p class="g-note">Nothing playing yet.</p>'}
     ${unavailable}${hostApp}
     ${group.relaySoundcloud && !state.sc.connected ? `<p class="g-note">SoundCloud songs play through this session, nothing to set up. Search above to find SoundCloud songs to add.</p>` : ''}
-    ${upcoming.length ? `<div class="q-label">Up next</div>${upcoming.map((t) => `<div class="q-item"><div class="r-art" style="background-image:${cssUrl(t.artwork)}"></div><div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}${matchTag(t)}</div></div></div>`).join('')}` : ''}
-    ${group.hostMeta.allowSuggestions !== false ? `<p class="g-note">Press ${I.queue} on any song to add it to ${esc(host)}'s queue.</p>` : ''}
+    ${group.hostMeta.allowSuggestions !== false ? `<p class="g-note">Press ${I.queue} on any song to add it to ${esc(host)}'s queue. The queue button shows what's playing and what's next.</p>` : ''}
     ${memberList()}
     ${blendSection()}
     <button class="btn g-wide" data-g="leave">Leave session</button>`;
