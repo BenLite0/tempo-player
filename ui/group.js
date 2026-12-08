@@ -14,7 +14,8 @@ const randomHex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (
 
 // Fields of a track that are safe and useful to share. Never the host's file paths.
 const SHARED = ['id', 'source', 'uri', 'title', 'artist', 'album', 'durationMs', 'link', 'urn', 'permalink',
-  'originalFormat', 'originalPlayable', 'originalLossless', 'access', 'lossless', 'quality', 'isrc', 'pubArtist'];
+  'originalFormat', 'originalPlayable', 'originalLossless', 'access', 'lossless', 'quality', 'isrc', 'pubArtist',
+  'artists', 'albumId', 'artistId'];
 export function shareTrack(t) {
   if (!t) return null;
   const o = {};
