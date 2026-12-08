@@ -498,7 +498,7 @@ body.guest #btn-shuffle, body.guest #btn-repeat, body.guest #btn-play { opacity:
 /* ---------- artist & album browsing ---------- */
 .link { cursor: pointer; color: inherit; text-decoration: none; }
 .link:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
-.r-artist .link:hover, .np-artist .link:hover { color: var(--text); }
+.r-artist .link:hover, .np-artist .link:hover, .q-artist .link:hover { color: var(--text); }
 .vh-sub .link { color: var(--text); font-weight: 600; }
 .vh-art.round { border-radius: 50%; }
 .back-btn { position: sticky; top: 0; z-index: 3; align-self: flex-start; margin: 14px 0 -6px 28px; display: inline-flex; align-items: center; gap: 4px;

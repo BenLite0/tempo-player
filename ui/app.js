@@ -1630,7 +1630,7 @@ function renderQueue() {
   const item = (t, i) => `<div class="q-item${i === player.index ? ' current' : ' movable'}" data-q="${i}">
       ${i === player.index ? '' : `<span class="q-grip" aria-hidden="true">${I.grip}</span>`}
       <div class="r-art${artAttrs(t)}" data-qa="${i}" style="background-image:${cssUrl(t.artwork)}"></div>
-      <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${t.autoplay ? '<span class="q-auto">Autoplay</span> ' : ''}${esc(t.artist)}</div></div>
+      <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${t.autoplay ? '<span class="q-auto">Autoplay</span> ' : ''}${artistLinks(t)}</div></div>
       ${hosting ? byTag(group.addedBy(t)) : ''}
       ${i === player.index ? '' : `<button class="icon-btn" data-qrm="${i}" title="Remove">${I.trash}</button>`}
     </div>`;
@@ -1661,7 +1661,7 @@ function renderSessionQueue() {
   const row = (t, cur, k) => `<div class="q-item${cur ? ' current' : canMove ? ' movable' : ''}"${cur ? '' : ` data-q="${k}"`}>
       ${!cur && canMove ? `<span class="q-grip" aria-hidden="true">${I.grip}</span>` : ''}
       <div class="r-art${artAttrs(t)}" data-qa="${cur ? 'now' : k}" style="background-image:${cssUrl(t.artwork)}"></div>
-      <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}${cur ? '' : matchTag(t)}</div>${cur ? via(t) : ''}</div>
+      <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${artistLinks(t)}${cur ? '' : matchTag(t)}</div>${cur ? via(t) : ''}</div>
       ${byTag(t.by)}
     </div>`;
   const up = m?.upcoming || [];
@@ -1703,6 +1703,7 @@ function moveInSession(from, to) {
 
 $('#queue-list').addEventListener('click', (e) => {
   if (queueDragJustEnded) return;
+  if (openLink(e)) return;
   const rm = e.target.closest('[data-qrm]');
   if (rm) return player.removeAt(+rm.dataset.qrm);
   const art = e.target.closest('.art-link[data-qa]');
@@ -3082,7 +3083,7 @@ async function renderHistoryPanel() {
     ? `<div class="q-label">Recently played<span class="q-hint">Double-click to play</span></div>` +
       shown.map((t, i) => `<div class="q-item${t.id === player.current?.id ? ' current' : ''}" data-h="${i}">
         <div class="r-art${artAttrs(t)}" data-ha="${i}" style="background-image:${cssUrl(t.artwork)}"></div>
-        <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}</div></div>
+        <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${artistLinks(t)}</div></div>
         <span class="q-when">${esc(timeAgo(t._playedAt))}</span>
         <button class="icon-btn" data-hq="${i}" title="${group.role === 'guest' ? 'Suggest to the host' : 'Add to queue'}">${I.queue}</button>
         <button class="icon-btn" data-hrm="${i}" title="Remove from history">${I.trash}</button>
@@ -3106,6 +3107,7 @@ $('#history-list').addEventListener('dblclick', (e) => {
   if (it && !e.target.closest('button')) playFrom(historyList, +it.dataset.h);
 });
 $('#history-list').addEventListener('click', guard(async (e) => {
+  if (openLink(e)) return;
   const art = e.target.closest('.art-link[data-ha]');
   if (art) return openAlbumOf(historyList[+art.dataset.ha]);
   const q = e.target.closest('[data-hq]');
