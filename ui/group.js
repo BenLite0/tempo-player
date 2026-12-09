@@ -224,10 +224,10 @@ export class Group extends EventTarget {
     this._send({ t: 'profile', avatar: avatar || '' });
   }
 
-  suggest(track) {
+  suggest(track, { next = false } = {}) {
     if (this.role !== 'guest') return false;
     if (this.hostMeta.allowSuggestions === false) throw new Error('The host has turned off song requests.');
-    this._send({ t: 'suggest', track: shareTrack(track) });
+    this._send({ t: 'suggest', track: shareTrack(track), ...(next ? { next: true } : {}) });
     return true;
   }
 
@@ -437,7 +437,7 @@ export class Group extends EventTarget {
       case 'suggest': {
         if (this.role !== 'host') return;
         const track = cleanShared(m.track);
-        if (track) this.dispatchEvent(new CustomEvent('suggest', { detail: { track, from: { name: str(m.from?.name, 40) || 'A listener' } } }));
+        if (track) this.dispatchEvent(new CustomEvent('suggest', { detail: { track, next: m.next === true, from: { name: str(m.from?.name, 40) || 'A listener' } } }));
         return;
       }
       case 'control': {

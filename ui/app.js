@@ -634,7 +634,8 @@ function rowActions(t) {
   if (t.source === 'musicbrainz') return ''; // still being looked for on your services
   const guest = group.role === 'guest';
   let a = guest
-    ? `<button class="icon-btn" data-row="queue" title="Add to the host's queue">${I.queue}</button>`
+    ? `<button class="icon-btn" data-row="next" title="Ask the host to play next">${I.next}</button>
+           <button class="icon-btn" data-row="queue" title="Add to the host's queue">${I.queue}</button>`
     : `<button class="icon-btn" data-row="next" title="Play next">${I.next}</button>
            <button class="icon-btn" data-row="queue" title="Add to queue">${I.queue}</button>`;
   a += state.view.type === 'mix'
@@ -754,6 +755,7 @@ $('#view-body').addEventListener('click', guard(async (e) => {
   if (!t || !act) return;
   if (act === 'play') return playFrom(list, +row.dataset.i);
   if (act === 'queue' && group.role === 'guest') return suggestToHost(t);
+  if (act === 'next' && group.role === 'guest') return suggestToHost(t, { next: true });
   if (act === 'queue') return player.addToQueue(t), toast(`Added “${t.title}” to the queue`, { ms: 2000 });
   if (act === 'next') return player.playNext(t), toast(`“${t.title}” plays next`, { ms: 2000 });
   if (act === 'mix') {
@@ -3772,19 +3774,21 @@ group.addEventListener('control', (e) => {
 group.addEventListener('notice', (e) => toast(e.detail, { ms: 2200 }));
 
 group.addEventListener('suggest', guard(async (e) => {
-  const { track, from } = e.detail;
+  const { track, from, next } = e.detail;
   if (!state.settings.groupAllowSuggestions || !track) return;
   const t = await resolveForMe(track);
   if (!t) return toast(`${from?.name || 'Someone'} suggested “${track.title}”, but it isn't available on your accounts.`, { ms: 6000 });
   // A copy, so the name stays with this entry only (the same song may be in a list on screen).
-  player.addToQueue({ ...t, _addedBy: from?.name || 'A listener' });
-  toast(`${from?.name || 'A listener'} added “${t.title}” to the queue`);
+  const entry = { ...t, _addedBy: from?.name || 'A listener' };
+  if (next) player.playNext(entry);
+  else player.addToQueue(entry);
+  toast(`${from?.name || 'A listener'} added “${t.title}” ${next ? 'to play next' : 'to the queue'}`);
 }));
 
-async function suggestToHost(t) {
+async function suggestToHost(t, opts) {
   try {
-    group.suggest(t);
-    toast(`Sent “${t.title}” to ${group.hostName || 'the host'}`, { ms: 2500 });
+    group.suggest(t, opts);
+    toast(`Sent “${t.title}” to ${group.hostName || 'the host'}${opts?.next ? ' to play next' : ''}`, { ms: 2500 });
   } catch (e) {
     toast(e.message, { error: true });
   }
