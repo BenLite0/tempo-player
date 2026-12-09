@@ -609,6 +609,7 @@ function paintLikes(t) {
     btn.title = `${on ? 'Remove from' : 'Save to'} ${likeWhere(x)}`;
     btn.setAttribute('aria-pressed', on);
   });
+  if (!historyPanel.hidden) renderHistoryPanel();
   renderLike();
 }
 /** Likes or unlikes a song; the hearts change at once and go back if it fails. */
@@ -3085,6 +3086,8 @@ async function renderHistoryPanel() {
         <div class="r-art${artAttrs(t)}" data-ha="${i}" style="background-image:${cssUrl(t.artwork)}"></div>
         <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${artistLinks(t)}</div></div>
         <span class="q-when">${esc(timeAgo(t._playedAt))}</span>
+        ${canLike(t) ? `<button class="icon-btn r-like${isLiked(t) ? ' liked' : ''}" data-hlike="${i}" title="${isLiked(t) ? 'Remove from' : 'Save to'} ${likeWhere(t)}" aria-pressed="${isLiked(t)}">${I.heart}</button>` : ''}
+        <button class="icon-btn" data-hmix="${i}" title="Add to a mix or playlist">${I.mixAdd}</button>
         <button class="icon-btn" data-hq="${i}" title="${group.role === 'guest' ? 'Suggest to the host' : 'Add to queue'}">${I.queue}</button>
         <button class="icon-btn" data-hrm="${i}" title="Remove from history">${I.trash}</button>
       </div>`).join('') +
@@ -3110,6 +3113,14 @@ $('#history-list').addEventListener('click', guard(async (e) => {
   if (openLink(e)) return;
   const art = e.target.closest('.art-link[data-ha]');
   if (art) return openAlbumOf(historyList[+art.dataset.ha]);
+  const hl = e.target.closest('[data-hlike]');
+  if (hl) return toggleLike(historyList[+hl.dataset.hlike]);
+  const hm = e.target.closest('[data-hmix]');
+  if (hm) {
+    const t = historyList[+hm.dataset.hmix];
+    const target = await pickTarget(hm, [t._copyOf || t]);
+    return target && addToTarget(target, [t._copyOf || t]);
+  }
   const q = e.target.closest('[data-hq]');
   if (q) {
     const t = historyList[+q.dataset.hq];
