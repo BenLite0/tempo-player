@@ -1647,7 +1647,13 @@ function renderQueue() {
 }
 
 /** In Listen together, the name of whoever added a song, on the right of its row. */
-const byTag = (name) => (name ? `<span class="q-by" title="Added by ${esc(name)}">${esc(name)}</span>` : '');
+/** Who added a song: their picture (or initial) and name, matched by name against the session's members. */
+const byTag = (name) => {
+  if (!name) return '';
+  const m = group.members?.find((x) => x.name === name);
+  const avatar = m?.avatar || (name === group.name ? state.settings?.groupAvatar : '');
+  return `<span class="q-by" title="Added by ${esc(name)}">${avatarHtml(name, avatar, 'sm')}<span>${esc(name)}</span></span>`;
+};
 
 /** A listener sees the session's queue: what the host is playing and what's coming up. */
 function renderSessionQueue() {
