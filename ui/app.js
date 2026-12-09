@@ -3679,9 +3679,7 @@ function renderGroup() {
       <div class="copy g-link"><code>${esc(link)}</code><button class="icon-btn" data-copy="${esc(link)}" title="Copy invite link">${I.copy}</button></div>
       <p class="g-note">Send this link to your friends. They'll need Tempo installed. Spotify songs play on each person's own Spotify (Premium). Your local files play from their library if they have the song, otherwise Tempo finds it on their Spotify or SoundCloud.</p>
       ${usingLocal ? `<p class="g-note warn">This link works for people on your network. For friends elsewhere, forward TCP port ${localRelay.port} on your router to this PC and swap the address for your public IP, or use a relay server.</p>` : ''}
-      <label class="toggle"><input type="checkbox" id="g-allow" ${s.groupAllowSuggestions ? 'checked' : ''}/> Let listeners add songs to your queue</label>
-      <label class="toggle"><input type="checkbox" id="g-reorder" ${s.groupAllowReorder !== false ? 'checked' : ''}/> Let listeners drag songs to reorder the queue</label>
-      <label class="toggle"><input type="checkbox" id="g-control" ${s.groupAllowControl ? 'checked' : ''}/> Let listeners skip, go back and seek</label>
+      <label class="toggle"><input type="checkbox" id="g-perms" ${s.groupAllowSuggestions && s.groupAllowReorder !== false && s.groupAllowControl ? 'checked' : ''}/> Let listeners add, remove and reorder songs, skip, go back and seek</label>
       ${memberList()}
       ${blendSection()}
       <button class="btn danger g-wide" data-g="leave">End session</button>`;
@@ -3821,17 +3819,12 @@ async function ensureName() {
 }
 
 groupBody.addEventListener('change', guard(async (e) => {
-  if (e.target.id === 'g-allow') {
-    await saveSettings({ groupAllowSuggestions: e.target.checked });
-    group.setAllowSuggestions(e.target.checked);
-  }
-  if (e.target.id === 'g-reorder') {
-    await saveSettings({ groupAllowReorder: e.target.checked });
-    group.setAllowReorder(e.target.checked);
-  }
-  if (e.target.id === 'g-control') {
-    await saveSettings({ groupAllowControl: e.target.checked });
-    group.setAllowControl(e.target.checked);
+  if (e.target.id === 'g-perms') {
+    const on = e.target.checked;
+    await saveSettings({ groupAllowSuggestions: on, groupAllowReorder: on, groupAllowControl: on });
+    group.setAllowSuggestions(on);
+    group.setAllowReorder(on);
+    group.setAllowControl(on);
   }
   if (e.target.id === 'g-name') await saveSettings({ groupName: e.target.value.trim() });
   if (e.target.id === 'g-relay') await saveSettings({ relayUrl: e.target.value.trim().replace(/\/+$/, '') });
