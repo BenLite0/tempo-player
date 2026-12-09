@@ -1672,6 +1672,7 @@ function renderSessionQueue() {
       <div class="r-art${artAttrs(t)}" data-qa="${cur ? 'now' : k}" style="background-image:${cssUrl(t.artwork)}"></div>
       <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${artistLinks(t)}${cur ? '' : matchTag(t)}</div>${cur ? via(t) : ''}</div>
       ${byTag(t.by)}
+      ${!cur && canMove ? `<button class="icon-btn" data-qrm="${k}" title="Remove from the queue">${I.trash}</button>` : ''}
     </div>`;
   const up = m?.upcoming || [];
   const host = esc(group.hostName || 'the host');
@@ -1710,10 +1711,19 @@ function moveInSession(from, to) {
   renderQueue();
 }
 
+/** A listener removing a song from the session's queue: ask the host, and drop it from view right away. */
+function removeInSession(k) {
+  const up = group.latest?.upcoming;
+  if (!up?.[k] || !group.control('remove', { from: k, id: up[k].id })) return renderQueue();
+  up.splice(k, 1);
+  renderQueue();
+}
+
 $('#queue-list').addEventListener('click', (e) => {
   if (queueDragJustEnded) return;
   if (openLink(e)) return;
   const rm = e.target.closest('[data-qrm]');
+  if (rm && group.role === 'guest') return removeInSession(+rm.dataset.qrm);
   if (rm) return player.removeAt(+rm.dataset.qrm);
   const art = e.target.closest('.art-link[data-qa]');
   if (art) {
@@ -3751,6 +3761,12 @@ group.addEventListener('control', (e) => {
     if (state.settings.groupAllowReorder === false && !state.settings.groupAllowControl) return;
     // Reordering is quiet: everyone sees the new order in their queue.
     player.move(e.detail.from, e.detail.to);
+    return;
+  }
+  if (action === 'remove') {
+    if (state.settings.groupAllowReorder === false && !state.settings.groupAllowControl) return;
+    player.removeAt(e.detail.at);
+    toast(`${from?.name || 'A listener'} removed “${e.detail.title}”`, { ms: 2200 });
     return;
   }
   if (!state.settings.groupAllowControl) return;

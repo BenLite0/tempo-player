@@ -262,12 +262,13 @@ export class Group extends EventTarget {
    * names the playing song, so two people pressing skip at once skip one song.
    */
   control(action, arg) {
-    if (!['next', 'prev', 'seek', 'move'].includes(action)) return false;
-    if (!(action === 'move' ? this.canReorder : this.canControl)) return false;
+    if (!['next', 'prev', 'seek', 'move', 'remove'].includes(action)) return false;
+    if (!(action === 'move' || action === 'remove' ? this.canReorder : this.canControl)) return false;
     const msg = { t: 'control', action, trackId: this.latest.track.id };
     if (action === 'seek') msg.pos = Math.max(0, +arg || 0);
     // ("from" is taken: the relay stamps every message with its sender.)
     if (action === 'move') Object.assign(msg, { fromIndex: arg.from, toIndex: arg.to, id: arg.id });
+    if (action === 'remove') Object.assign(msg, { fromIndex: arg.from, id: arg.id });
     this._send(msg);
     return true;
   }
@@ -442,8 +443,8 @@ export class Group extends EventTarget {
       }
       case 'control': {
         if (this.role !== 'host') return;
-        const action = ['next', 'prev', 'seek', 'move'].includes(m.action) ? m.action : null;
-        if (!(action === 'move' ? this.allowReorder || this.allowControl : this.allowControl)) return;
+        const action = ['next', 'prev', 'seek', 'move', 'remove'].includes(m.action) ? m.action : null;
+        if (!(action === 'move' || action === 'remove' ? this.allowReorder || this.allowControl : this.allowControl)) return;
         const pos = Number.isFinite(+m.pos) ? Math.max(0, +m.pos) : null;
         if (!action || (action === 'seek' && pos === null)) return;
         // Ignore requests about a song that's no longer playing (someone else already skipped).
@@ -459,6 +460,13 @@ export class Group extends EventTarget {
           // Only songs listeners can see (the next 25), and only if the list hasn't changed under them.
           if (from < 0 || to < 0 || from >= up.length || to >= up.length || seen(up[from]) !== str(m.id, 120)) return;
           Object.assign(detail, { from: p.index + 1 + from, to: p.index + 1 + to, title: up[from].title, by: detail.from });
+        }
+        if (action === 'remove') {
+          const p = this.player;
+          const from = Number.isInteger(m.fromIndex) ? m.fromIndex : -1;
+          const up = p.upcoming(25);
+          if (from < 0 || from >= up.length || seen(up[from]) !== str(m.id, 120)) return;
+          Object.assign(detail, { at: p.index + 1 + from, title: up[from].title });
         }
         this.dispatchEvent(new CustomEvent('control', { detail }));
         return;
