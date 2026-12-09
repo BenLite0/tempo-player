@@ -175,17 +175,23 @@ export class Player extends EventTarget {
     this._emit('queue');
     return this.playAt(start);
   }
+  /** Where songs you queue go: after your own, but ahead of any autoplay suggestions. */
+  _manualEnd() {
+    const i = this.queue.findIndex((x, k) => k > this.index && x.autoplay);
+    return i === -1 ? this.queue.length : i;
+  }
   addToQueue(t) {
     if (this.locked) return;
-    this.queue.push(t);
+    const at = this._manualEnd();
+    this.queue.splice(at, 0, t);
     this._emit('queue');
-    if (this.index === -1) this.playAt(this.queue.length - 1);
+    if (this.index === -1) this.playAt(at);
   }
   /** Adds several songs at the end of the queue (a whole album, say); starts the first if nothing plays. */
   addAllToQueue(tracks) {
     if (this.locked || !tracks.length) return;
-    const first = this.queue.length;
-    this.queue.push(...tracks);
+    const first = this._manualEnd();
+    this.queue.splice(first, 0, ...tracks);
     this._emit('queue');
     if (this.index === -1) this.playAt(first);
   }
